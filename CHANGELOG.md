@@ -1,5 +1,12 @@
 # Change Log
 
+## 0.16.8
+
+* Expose AC60 and B80 firmware-reported state of health, average temperatures, BMS versions and raw diagnostic states using existing polling blocks.
+* Add main ARM/DSP versions and a validated connected-pack presence map; include declared cell and temperature-probe counts as pack attributes.
+* Add optional account settings and explicit firmware availability/download actions for AC60 DSP packages, with file size and checksum verification.
+* Keep account sessions in memory, downloads separate from Bluetooth, and all existing model contracts intact. Firmware installation is not provided.
+
 ## 0.16.7
 
 * Read the AC60 internal battery and connected B80 expansion packs using verified pack identifiers.

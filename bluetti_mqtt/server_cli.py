@@ -10,6 +10,7 @@ from bluetti_mqtt.bluetooth import scan_devices
 from bluetti_mqtt.bus import EventBus
 from bluetti_mqtt.device_handler import DeviceHandler
 from bluetti_mqtt.mqtt_client import MQTTClient
+from bluetti_mqtt.firmware import FirmwareService
 
 
 class CommandLineHandler:
@@ -53,6 +54,10 @@ class CommandLineHandler:
             default='normal',
             choices=['normal', 'none', 'advanced'],
             help='What fields to configure in Home Assistant - defaults to most fields ("normal")')
+        parser.add_argument(
+            '--firmware-config',
+            default=os.environ.get('BLUETTI_FIRMWARE_CONFIG'),
+            help='JSON settings for authenticated firmware checks and downloads; no installation')
         parser.add_argument(
             'addresses',
             metavar='ADDRESS',
@@ -114,6 +119,7 @@ class CommandLineHandler:
             username=args.username,
             password=args.password,
             poll_interval=args.interval,
+            firmware_enabled=bool(args.firmware_config),
         )
         mqtt_task = loop.create_task(mqtt_client.run())
         self.background_tasks.add(mqtt_task)
@@ -125,6 +131,11 @@ class CommandLineHandler:
         bluetooth_task = loop.create_task(handler.run())
         self.background_tasks.add(bluetooth_task)
         bluetooth_task.add_done_callback(self.background_tasks.discard)
+        if args.firmware_config:
+            service = FirmwareService(bus, args.firmware_config, len(addresses))
+            task = loop.create_task(service.run())
+            self.background_tasks.add(task)
+            task.add_done_callback(self.background_tasks.discard)
 
 
 def handle_global_exception(loop, context):

@@ -8,7 +8,7 @@ import re
 from typing import List, Optional
 from aiomqtt import Client, MqttError, Will
 from paho.mqtt.client import MQTTMessage
-from bluetti_mqtt.bus import AvailabilityMessage, CommandMessage, EventBus, ParserMessage
+from bluetti_mqtt.bus import AvailabilityMessage, CommandMessage, EventBus, FirmwareCommandMessage, ParserMessage
 from bluetti_mqtt.core import AC60, BluettiDevice
 
 
@@ -18,6 +18,7 @@ class MqttFieldType(Enum):
     BOOL = auto()
     ENUM = auto()
     BUTTON = auto()
+    TEXT = auto()
 
 
 @dataclass(frozen=True)
@@ -511,6 +512,13 @@ DC_INPUT_FIELDS = {
 LEGACY_DC_INPUT_FIELDS = {
     name: field for name, field in DC_INPUT_FIELDS.items() if name.startswith('internal_dc_input_')
 }
+FIRMWARE_FIELDS = {
+    'firmware_download_status': MqttFieldConfig(MqttFieldType.TEXT, False, False, {
+        'name': 'Firmware Download Status', 'entity_category': 'diagnostic',
+        'device_class': 'enum', 'options': ['idle', 'not_configured', 'checking',
+            'up_to_date', 'available', 'downloading', 'downloaded', 'error'],
+    }),
+}
 AC60_FIELDS = {
     **NORMAL_DEVICE_FIELDS,
     **{
@@ -536,6 +544,18 @@ AC60_FIELDS = {
     'dc_eco_hours': measurement('DC ECO Timeout', 'h', 'duration'),
     'ac_eco_watts': measurement('AC ECO Threshold', 'W', 'power'),
     'dc_eco_watts': measurement('DC ECO Threshold', 'W', 'power'),
+    'total_battery_soh': replace(measurement('Battery State of Health (Firmware Estimate)', '%'),
+                                 home_assistant_extra={'name': 'Battery State of Health (Firmware Estimate)',
+                                     'unit_of_measurement': '%', 'state_class': 'measurement',
+                                     'entity_category': 'diagnostic'}),
+    'connected_pack_mask': MqttFieldConfig(MqttFieldType.NUMERIC, False, False,
+        {'name': 'Connected Pack Mask (Raw)', 'entity_category': 'diagnostic'}),
+    **{name: MqttFieldConfig(MqttFieldType.TEXT, False, False,
+        {'name': label, 'entity_category': 'diagnostic'})
+       for name, label in (('arm_firmware', 'ARM Firmware'), ('dsp_firmware', 'DSP Firmware'))},
+    **{f'pack_present{pack}': MqttFieldConfig(MqttFieldType.BOOL, False, False,
+        {'name': f'Battery Pack {pack} Connected', 'entity_category': 'diagnostic'})
+       for pack in range(1, 4)},
     **{
         field: MqttFieldConfig(MqttFieldType.BOOL, False, False, {'name': f'DC Input {channel} Active'})
         for channel, field in enumerate(
@@ -602,6 +622,20 @@ def ac60_battery_pack_fields(pack: int):
         fields[key] = replace(field, id_override=f'{key}{pack}', home_assistant_extra={
             **field.home_assistant_extra, 'value_template': '{{ value_json.' + attribute + ' }}',
         })
+    for key, label, attribute, extra in (
+        ('pack_soh', 'State of Health (Firmware Estimate)', 'soh',
+         {'unit_of_measurement': '%', 'state_class': 'measurement'}),
+        ('pack_temperature', 'Average Temperature', 'temperature',
+         {'unit_of_measurement': '°C', 'device_class': 'temperature', 'state_class': 'measurement'}),
+        ('pack_bms_firmware', 'BMS Firmware', 'bms_firmware', {}),
+        ('pack_running_status', 'Running Status (Raw)', 'running_status', {}),
+        ('pack_bms_abnormal_status', 'BMS Abnormal Status (Raw)', 'bms_abnormal_status', {}),
+    ):
+        fields[key] = MqttFieldConfig(MqttFieldType.TEXT if key == 'pack_bms_firmware'
+                                     else MqttFieldType.NUMERIC, False, False,
+            {'name': f'Battery Pack {pack} {label}', 'entity_category': 'diagnostic',
+             'value_template': '{{ value_json.' + attribute + ' | default(none) }}', **extra},
+            id_override=f'{key}{pack}')
     return fields
 
 
@@ -618,6 +652,7 @@ class MQTTClient:
         username: Optional[str] = None,
         password: Optional[str] = None,
         poll_interval: int = 0,
+        firmware_enabled: bool = False,
     ):
         self.bus = bus
         self.hostname = hostname
@@ -629,6 +664,7 @@ class MQTTClient:
         self.devices = []
         self.message_queue = None
         self.device_availability = {}
+        self.firmware_enabled = firmware_enabled
 
     async def run(self):
         self.bus.add_parser_listener(self.handle_message)
@@ -763,16 +799,19 @@ class MQTTClient:
             ]
             payload_dict['availability_mode'] = 'all'
             payload_dict.update(field.home_assistant_extra)
-            if device.type == 'AC60' and component == 'sensor':
+            if device.type == 'AC60' and component == 'sensor' and id not in FIRMWARE_FIELDS:
                 payload_dict['expire_after'] = self.sensor_expiry
+            if id == 'firmware_download_status':
+                payload_dict['json_attributes_topic'] = f'bluetti/state/{device.type}-{device.sn}/firmware_details'
+                payload_dict['availability'] = [payload_dict['availability'][0]]
 
             return json.dumps(payload_dict, separators=(',', ':'))
 
         # Publish normal fields
-        fields = AC60_FIELDS if device.type == 'AC60' else NORMAL_DEVICE_FIELDS
+        fields = {**AC60_FIELDS, **(FIRMWARE_FIELDS if self.firmware_enabled else {})} if device.type == 'AC60' else NORMAL_DEVICE_FIELDS
         for name, field in fields.items():
             # Skip fields not supported by the device
-            if not device.has_field(name):
+            if not device.has_field(name) and name not in FIRMWARE_FIELDS:
                 continue
 
             # Skip advanced fields if not enabled
@@ -780,7 +819,7 @@ class MQTTClient:
                 continue
 
             # Figure out Home Assistant type
-            if field.type == MqttFieldType.NUMERIC:
+            if field.type in (MqttFieldType.NUMERIC, MqttFieldType.TEXT):
                 component = 'number' if field.setter else 'sensor'
             elif field.type == MqttFieldType.BOOL:
                 component = 'switch' if field.setter else 'binary_sensor'
@@ -829,6 +868,18 @@ class MQTTClient:
                     retain=True
                 )
 
+        if self.firmware_enabled and device.type == 'AC60':
+            for name, label in (('firmware_check', 'Check Firmware Availability'),
+                                ('firmware_download', 'Download DSP Firmware')):
+                config = json.loads(payload(name, 'button', MqttFieldConfig(
+                    MqttFieldType.BUTTON, False, False, {'name': label, 'entity_category': 'config'})))
+                config.pop('state_topic')
+                config['command_topic'] = f'bluetti/command/{device.type}-{device.sn}/{name}'
+                config['payload_press'] = 'PRESS'
+                config['availability'] = [config['availability'][0]]
+                await client.publish(f'homeassistant/button/{device.sn}_{name}/config',
+                                     payload=json.dumps(config, separators=(',', ':')).encode(), retain=True)
+
         logging.info(f'Sent discovery message of {device.type}-{device.sn} to Home Assistant')
 
     async def _handle_command(self, mqtt_message: MQTTMessage):
@@ -842,6 +893,11 @@ class MQTTClient:
         device = next((d for d in self.devices if d.type == m[1] and d.sn == m[2]), None)
         if not device:
             logging.warn(f'unknown device: {m[1]} {m[2]}')
+            return
+
+        if self.firmware_enabled and device.type == 'AC60' and m[3] in ('firmware_check', 'firmware_download'):
+            if not mqtt_message.retain and mqtt_message.payload == b'PRESS':
+                await self.bus.put(FirmwareCommandMessage(device, m[3]))
             return
 
         # Check if the device supports setting this field
@@ -879,7 +935,7 @@ class MQTTClient:
         topic_prefix = f'bluetti/state/{msg.device.type}-{msg.device.sn}/'
 
         # Publish normal fields
-        fields = AC60_FIELDS if msg.device.type == 'AC60' else NORMAL_DEVICE_FIELDS
+        fields = {**AC60_FIELDS, **(FIRMWARE_FIELDS if self.firmware_enabled else {})} if msg.device.type == 'AC60' else NORMAL_DEVICE_FIELDS
         for name, value in msg.parsed.items():
             # Skip unconfigured fields
             if name not in fields:
@@ -887,7 +943,7 @@ class MQTTClient:
 
             # Build payload string
             field = fields[name]
-            if field.type == MqttFieldType.NUMERIC:
+            if field.type in (MqttFieldType.NUMERIC, MqttFieldType.TEXT):
                 payload = str(value)
             elif field.type == MqttFieldType.BOOL or field.type == MqttFieldType.BUTTON:
                 payload = 'ON' if value else 'OFF'
@@ -896,7 +952,12 @@ class MQTTClient:
             else:
                 assert False, f'Unhandled field type: {field.type.name}'
 
-            await client.publish(topic_prefix + name, payload=payload.encode())
+            await client.publish(topic_prefix + name, payload=payload.encode(),
+                                 **({'retain': True} if name in FIRMWARE_FIELDS else {}))
+
+        if self.firmware_enabled and msg.device.type == 'AC60' and 'firmware_details' in msg.parsed:
+            await client.publish(topic_prefix + 'firmware_details',
+                payload=json.dumps(msg.parsed['firmware_details'], separators=(',', ':')).encode(), retain=True)
 
         # Publish battery pack data
         pack_details = self._build_pack_details(msg.parsed)
@@ -928,4 +989,13 @@ class MQTTClient:
             details['serial_number'] = str(parsed['pack_serial_number'])
         if 'cell_voltages' in parsed:
             details['voltages'] = [float(d) for d in parsed['cell_voltages']]
+        for field, attribute in (
+            ('pack_soh', 'soh'), ('pack_temperature', 'temperature'),
+            ('pack_running_status', 'running_status'),
+            ('pack_bms_abnormal_status', 'bms_abnormal_status'),
+            ('pack_cell_count', 'cell_count'), ('pack_ntc_count', 'ntc_count'),
+            ('pack_bms_firmware', 'bms_firmware'),
+        ):
+            if field in parsed:
+                details[attribute] = parsed[field]
         return details

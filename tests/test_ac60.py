@@ -154,7 +154,8 @@ class AC60Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(self.messages()['bluetti/state/AC60-123/pack_details1']),
                          {'voltage': 23.65, 'percent': 74, 'current': 0.0,
                           'status': 'STANDBY', 'power_magnitude': 0.0,
-                          'model': 'AC60', 'serial_number': '0'})
+                          'model': 'AC60', 'serial_number': '0',
+                          'running_status': 0, 'bms_abnormal_status': 0})
         self.assertNotIn('pack_num', self.device.parse(6100, bytes(200)))
         invalid = registers(6100, 100, {6111: 2365, 6113: 65535})
         self.assertNotIn('pack_num', self.device.parse(6100, invalid))

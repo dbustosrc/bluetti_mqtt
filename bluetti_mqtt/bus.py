@@ -23,6 +23,12 @@ class AvailabilityMessage:
     available: bool
 
 
+@dataclass(frozen=True)
+class FirmwareCommandMessage:
+    device: BluettiDevice
+    action: str
+
+
 class EventBus:
     parser_listeners: List[Callable[[ParserMessage], None]]
     command_listeners: List[Callable[[CommandMessage], None]]
@@ -33,6 +39,7 @@ class EventBus:
         self.parser_listeners = []
         self.command_listeners = []
         self.availability_listeners = []
+        self.firmware_listeners = []
         self.queue = None
 
     def add_parser_listener(self, cb: Callable[[ParserMessage], None]):
@@ -44,7 +51,10 @@ class EventBus:
     def add_availability_listener(self, cb: Callable[[AvailabilityMessage], None]):
         self.availability_listeners.append(cb)
 
-    async def put(self, msg: Union[ParserMessage, CommandMessage, AvailabilityMessage]):
+    def add_firmware_listener(self, cb):
+        self.firmware_listeners.append(cb)
+
+    async def put(self, msg: Union[ParserMessage, CommandMessage, AvailabilityMessage, FirmwareCommandMessage]):
         if not self.queue:
             self.queue = asyncio.Queue()
 
@@ -64,4 +74,6 @@ class EventBus:
                 await asyncio.gather(*[cl(msg) for cl in self.command_listeners])
             elif isinstance(msg, AvailabilityMessage):
                 await asyncio.gather(*[al(msg) for al in self.availability_listeners])
+            elif isinstance(msg, FirmwareCommandMessage):
+                await asyncio.gather(*[listener(msg) for listener in self.firmware_listeners])
             self.queue.task_done()

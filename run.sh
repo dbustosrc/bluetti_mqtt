@@ -38,6 +38,7 @@ else
 fi
 
 export BLUETTI_MQTT_PASSWORD="$password"
+export BLUETTI_FIRMWARE_CONFIG=/data/options.json
 args=(--broker "$host" --port "$port" --interval "$(bashio::config poll_sec)"
     --ha-config "$(bashio::config ha_config)")
 if [[ -n "$username" ]]; then

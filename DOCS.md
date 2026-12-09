@@ -1,5 +1,60 @@
 # Bluetti to MQTT
 
+## AC60 and B80 diagnostics
+
+The existing polling blocks also provide firmware-reported state of health (SOH),
+average pack temperature, BMS versions and raw running/abnormal-status codes for
+each battery. Main ARM/DSP versions, aggregate SOH and the validated connected-pack
+map are exposed as diagnostic entities. Pack attributes include the reported cell
+and NTC-probe counts. A reported count does not imply individual cell/NTC readings
+are available. Zero-filled unsupported cell blocks are not published as measurements.
+SOH is a firmware estimate, not independently measured usable capacity. Raw status
+codes are not translated into unverified fault descriptions.
+
+## Account-authenticated firmware downloads
+
+Optional settings **BLUETTI username or email**, **BLUETTI account password** and
+**BLUETTI account country** configure the normal account sign-in flow. Country is
+the account's two-letter code (for example, EC). Credentials are distinct from MQTT
+credentials. The account session token is generated in memory, never published to
+MQTT or saved with a firmware file. Home Assistant's password setting is masked;
+the underlying options file and backups still require normal administrator care.
+
+For an AC60 reporting an incorrect serial, set **Original AC60 serial number** to
+the original full serial. The override is limited to one configured station and
+changes only cloud lookup, not Bluetooth identity, MQTT IDs or the station's serial.
+
+Two Home Assistant buttons are provided: **Check Firmware Availability** and
+**Download DSP Firmware**. Actions run on demand, away from the Bluetooth polling
+loop. Retained commands are ignored. The status sensor contains the last result
+and download metadata. Downloads support the verified unencrypted AC60 DSP2070
+firmware family; other component families or encrypted packages return an explicit
+unsupported-package result. Firmware files are saved only after size and vendor
+MD5 checks, with a SHA256 manifest. This verifies integrity, not a manufacturer
+signature or physical installation compatibility. There is no firmware installer.
+
+For standalone Docker, mount a private JSON file and a writable download directory:
+
+```yaml
+volumes:
+  - ./firmware-options.json:/data/options.json:ro
+  - ./firmware:/data/firmware
+environment:
+  BLUETTI_FIRMWARE_CONFIG: /data/options.json
+  BLUETTI_CLOUD_USERNAME: ""
+  BLUETTI_CLOUD_PASSWORD: ""
+  BLUETTI_CLOUD_COUNTRY: ""
+```
+
+Use [examples/firmware-options.json](examples/firmware-options.json) and restrict
+the settings file to its owner (0600). Nonempty `BLUETTI_CLOUD_USERNAME`,
+`BLUETTI_CLOUD_PASSWORD` and `BLUETTI_CLOUD_COUNTRY` values override the file; these
+may be configured in the container manager. Do not put credentials on command lines,
+in source control or MQTT messages. The CLI also accepts `--firmware-config PATH`.
+Changes to the JSON file are read on the next action. Environment changes require
+recreating the container. With no firmware configuration, inherited CLI behavior
+and discovery are retained. The cloud service remains AC60-specific.
+
 ## Setup
 
 1. Set up the [MQTT integration](https://www.home-assistant.io/integrations/mqtt/) in Home Assistant with the broker the app will use.

@@ -1,4 +1,16 @@
 configuration:
+  bluetti_username:
+    name: BLUETTI username or email
+    description: Optional account used only for on-demand firmware checks and downloads.
+  bluetti_password:
+    name: BLUETTI account password
+    description: Optional account password. A session token is generated in memory; credentials are never published to MQTT.
+  bluetti_country:
+    name: BLUETTI account country
+    description: Optional two-letter account country code, such as EC. Use the country configured in your BLUETTI account.
+  firmware_original_serial:
+    name: Original AC60 serial number
+    description: Optional original full serial for firmware lookup when the reported serial is incorrect. Requires exactly one configured station; does not change its Bluetooth identity.
   mqtt_username:
     name: MQTT username
     description: Username for the MQTT broker when you set the host manually.
