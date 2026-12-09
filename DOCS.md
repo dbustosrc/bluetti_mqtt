@@ -26,6 +26,10 @@ The AC60 exposes three DC inputs, battery state of charge, AC measurements, and 
 
 Battery Charging Power and Battery Discharging Power are calculated from the battery voltage and current in the same Bluetooth sample. The battery status supplies the flow direction. Battery Status reports `idle`, `charging`, or `discharging`.
 
+The AC60 also reports each connected battery separately: pack 1 is its internal battery, and packs 2 and 3 are B80 expansion batteries. Pack telemetry includes percentage, voltage, current, status, model, serial number, and **Power Magnitude (Estimated)**, calculated from that pack's voltage and current. Magnitude does not indicate direction: use the reported status, and do not interpret `standby` with nonzero current as proof of zero flow. Individual packs are sampled sequentially, not simultaneously. Missing or invalid pack measurements expire rather than being replaced with zero.
+
+These pack measurements provide a breakdown for inspection. Do not add them to the existing aggregate battery measurement or configure them as additional Energy dashboard batteries for the same system. This change does not alter the aggregate charging/discharging formula or existing energy counters.
+
 The [battery energy package](https://github.com/dbustosrc/bluetti_mqtt/blob/main/examples/home_assistant/ac60_battery_energy.yaml) integrates those power sensors into separate kWh totals using Home Assistant's Integral integration, which restores its totals after restarts. Adjust the source entity IDs if Home Assistant assigned different names. In the Energy dashboard battery settings, select **AC60 Battery Charging Energy** for energy going into the battery, **AC60 Battery Discharging Energy** for energy coming out, and the station's **Total Battery Percent** for state of charge. Accumulation starts when the energy sensors are created.
 
 The [project README](https://github.com/dbustosrc/bluetti_mqtt/blob/main/README.rst) covers the CLI tools, including `bluetti-discovery` and `bluetti-logger`, and links to the source and license.

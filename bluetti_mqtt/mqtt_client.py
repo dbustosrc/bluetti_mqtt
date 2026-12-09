@@ -587,6 +587,24 @@ def battery_pack_fields(pack: int):
     }
 
 
+def ac60_battery_pack_fields(pack: int):
+    fields = battery_pack_fields(pack)
+    fields['pack_status'] = replace(fields['pack_status'], home_assistant_extra={
+        'name': f'Battery Pack {pack} Status', 'device_class': 'enum',
+        'options': ['standby', 'charging', 'discharging', 'unknown'],
+        'value_template': '{{ value_json.status | lower }}',
+    })
+    for key, label, unit, device_class, attribute in (
+        ('pack_current', 'Current', 'A', 'current', 'current'),
+        ('pack_power_magnitude', 'Power Magnitude (Estimated)', 'W', 'power', 'power_magnitude'),
+    ):
+        field = measurement(f'Battery Pack {pack} {label}', unit, device_class)
+        fields[key] = replace(field, id_override=f'{key}{pack}', home_assistant_extra={
+            **field.home_assistant_extra, 'value_template': '{{ value_json.' + attribute + ' }}',
+        })
+    return fields
+
+
 class MQTTClient:
     devices: List[BluettiDevice]
     message_queue: Optional[asyncio.Queue]
@@ -780,11 +798,18 @@ class MQTTClient:
 
         # Publish battery pack configs
         for pack in range(1, device.pack_num_max + 1):
-            fields = battery_pack_fields(pack)
+            fields = (ac60_battery_pack_fields(pack) if device.type == 'AC60'
+                      else battery_pack_fields(pack))
             for name, field in fields.items():
                 # Skip fields not supported by the device
                 if not device.has_field(name):
                     continue
+
+                if device.type == 'AC60' and name == 'pack_battery_percent':
+                    field = replace(field, home_assistant_extra={
+                        **field.home_assistant_extra,
+                        'json_attributes_topic': f'bluetti/state/{device.type}-{device.sn}/pack_details{pack}',
+                    })
 
                 # Publish config
                 await client.publish(
@@ -895,6 +920,12 @@ class MQTTClient:
             details['percent'] = parsed['pack_battery_percent']
         if 'pack_voltage' in parsed:
             details['voltage'] = float(parsed['pack_voltage'])
+        if 'pack_current' in parsed:
+            details['current'] = float(parsed['pack_current'])
+        if 'pack_power_magnitude' in parsed:
+            details['power_magnitude'] = float(parsed['pack_power_magnitude'])
+            details['model'] = parsed['battery_type']
+            details['serial_number'] = str(parsed['pack_serial_number'])
         if 'cell_voltages' in parsed:
             details['voltages'] = [float(d) for d in parsed['cell_voltages']]
         return details

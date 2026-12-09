@@ -1,5 +1,11 @@
 # Change Log
 
+## 0.16.7
+
+* Read the AC60 internal battery and connected B80 expansion packs using verified pack identifiers.
+* Publish individual pack current, state, and estimated power magnitude while preserving existing MQTT identities and aggregate energy sources.
+* Isolate AC60 pack polling behind a strategy without changing other models' polling or command behavior.
+
 ## 0.16.6
 
 * Include BlueZ tools and run the Home Assistant bridge as an S6 service.

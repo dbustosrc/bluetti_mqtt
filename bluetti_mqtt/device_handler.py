@@ -6,6 +6,7 @@ from typing import Dict, List, cast
 from bluetti_mqtt.bluetooth import BadConnectionError, MultiDeviceManager, ModbusError, ParseError, build_device
 from bluetti_mqtt.bus import AvailabilityMessage, CommandMessage, EventBus, ParserMessage
 from bluetti_mqtt.core import AC60, BluettiDevice, ReadHoldingRegisters, WriteSingleRegister
+from bluetti_mqtt.pack_polling import create_pack_poller
 
 
 class DeviceHandler:
@@ -17,6 +18,7 @@ class DeviceHandler:
         self.device_availability: Dict[str, bool] = {}  # Track device connectivity
         self.last_data_time: Dict[str, float] = {}  # Track last successful data fetch
         self.data_timeout = 300  # 5 minutes timeout for marking device offline
+        self.pack_pollers = {}
 
     async def run(self):
         loop = asyncio.get_running_loop()
@@ -97,6 +99,12 @@ class DeviceHandler:
             start_time = time.monotonic()
             for command in device.polling_commands:
                 await self._poll_with_command(device, command)
+            pack_poller = self.pack_pollers.get(address)
+            if pack_poller is not None:
+                try:
+                    await pack_poller.poll()
+                except (BadConnectionError, BleakError, ModbusError, ParseError) as err:
+                    logging.warning('Battery pack telemetry could not be confirmed for %s: %s', device.type, err)
             elapsed = time.monotonic() - start_time
 
             # Limit polling rate if interval provided
@@ -115,6 +123,8 @@ class DeviceHandler:
 
             # Break if there's nothing to poll
             device = self._get_device(address)
+            if self.pack_pollers.get(address) is not None:
+                return
             if len(device.pack_logging_commands) == 0:
                 break
 
@@ -157,6 +167,15 @@ class DeviceHandler:
         if address not in self.devices:
             name = self.manager.get_name(address)
             self.devices[address] = build_device(address, name)
+            device = self.devices[address]
+
+            async def exchange(command):
+                return await (await self.manager.perform(address, command))
+
+            async def publish(parsed):
+                await self.bus.put(ParserMessage(device, parsed))
+
+            self.pack_pollers[address] = create_pack_poller(device, exchange, publish)
         return self.devices[address]
 
     async def _connection_health_monitor(self, address: str):

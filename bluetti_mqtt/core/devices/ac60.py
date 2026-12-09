@@ -20,6 +20,13 @@ class ChargingMode(Enum):
     TURBO = 2
 
 
+class PackChargingStatus(Enum):
+    STANDBY = 0
+    CHARGING = 1
+    DISCHARGING = 2
+    UNKNOWN = 65535
+
+
 class AC60(BluettiDevice):
     @staticmethod
     def telemetry_timeout(poll_interval: int) -> int:
@@ -92,10 +99,13 @@ class AC60(BluettiDevice):
         self.struct.add_decimal_field('total_battery_voltage', 6003, 2)
 
         # Battery Data Register (6100)
+        self.struct.add_uint_field('pack_selector', 6100, (0, 2))
         self.struct.add_swap_string_field('battery_type', 6101, 6)
         self.struct.add_sn_field('pack_serial_number', 6107)
         self.struct.add_decimal_field('pack_voltage', 6111, 2, (10, 40))
+        self.struct.add_decimal_field('pack_current', 6112, 1, (0, 100))
         self.struct.add_uint_field('pack_battery_percent', 6113, (0, 100))
+        self.struct.add_uint_field('pack_charging_status', 6125)
         self.struct.add_version_field('bcu_version', 6175)
 
         # Battery Data Register (6300)
@@ -112,13 +122,27 @@ class AC60(BluettiDevice):
                 status = parsed['battery_status']
                 parsed['battery_charging_power'] = power if status == 1 else Decimal(0)
                 parsed['battery_discharging_power'] = power if status == 2 else Decimal(0)
-        if 'pack_voltage' in parsed and 'pack_battery_percent' in parsed:
-            # shortcut: only the 6100 pack is mapped, add other slots after validating their registers.
-            parsed['pack_num'] = 1
+        if address == 6100:
+            slot = parsed.get('pack_selector')
+            expected_model = 'AC60' if slot == 0 else 'B80'
+            required = ('pack_voltage', 'pack_current', 'pack_battery_percent', 'pack_charging_status')
+            if slot is None or parsed.get('battery_type') != expected_model or not all(k in parsed for k in required):
+                return {}
+            parsed['pack_num'] = slot + 1
+            try:
+                parsed['pack_status'] = PackChargingStatus(parsed['pack_charging_status'] & 0xff)
+            except ValueError:
+                parsed['pack_status'] = PackChargingStatus.UNKNOWN
+            parsed['pack_power_magnitude'] = parsed['pack_voltage'] * parsed['pack_current']
         return parsed
 
     def has_field(self, field: str):
-        return field in ('battery_charging_power', 'battery_discharging_power') or super().has_field(field)
+        return field in ('battery_charging_power', 'battery_discharging_power',
+                         'pack_status', 'pack_power_magnitude') or super().has_field(field)
+
+    @property
+    def pack_num_max(self):
+        return 3
 
     @property
     def polling_commands(self) -> List[ReadHoldingRegisters]:
@@ -132,13 +156,14 @@ class AC60(BluettiDevice):
             ReadHoldingRegisters(2000, 67),
             ReadHoldingRegisters(2200, 29),
             ReadHoldingRegisters(6000, 31),
-            ReadHoldingRegisters(6100, 100),
             ReadHoldingRegisters(6300, 52),
         ]
 
     @property
     def logging_commands(self) -> List[ReadHoldingRegisters]:
-        return self.polling_commands
+        commands = self.polling_commands
+        commands.insert(-1, ReadHoldingRegisters(6100, 100))
+        return commands
 
     @property
     def writable_ranges(self) -> List[range]:

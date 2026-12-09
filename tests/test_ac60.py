@@ -72,7 +72,7 @@ class AC60Tests(unittest.IsolatedAsyncioTestCase):
         config = json.loads(messages['homeassistant/switch/123_ac_output_on/config'])
         self.assertEqual(config['command_topic'], 'bluetti/command/AC60-123/ac_output_on')
         self.assertNotIn('expire_after', config)
-        self.assertNotIn('homeassistant/sensor/123_pack_percent2/config', messages)
+        self.assertIn('homeassistant/sensor/123_pack_percent2/config', messages)
 
         self.broker.reset_mock()
         sample = registers(1200, 90, {
@@ -147,11 +147,14 @@ class AC60Tests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('battery_status', self.device.parse(100, bytes(6)))
 
     async def test_known_pack_reports_on_existing_topic(self):
-        sample = registers(6100, 100, {6111: 2365, 6113: 74})
+        sample = bytearray(registers(6100, 104, {6111: 2365, 6113: 74}))
+        sample[2:14] = b'CA06' + bytes(8)
         parsed = self.device.parse(6100, sample)
         await self.mqtt._handle_message(self.broker, ParserMessage(self.device, parsed))
         self.assertEqual(json.loads(self.messages()['bluetti/state/AC60-123/pack_details1']),
-                         {'voltage': 23.65, 'percent': 74})
+                         {'voltage': 23.65, 'percent': 74, 'current': 0.0,
+                          'status': 'STANDBY', 'power_magnitude': 0.0,
+                          'model': 'AC60', 'serial_number': '0'})
         self.assertNotIn('pack_num', self.device.parse(6100, bytes(200)))
         invalid = registers(6100, 100, {6111: 2365, 6113: 65535})
         self.assertNotIn('pack_num', self.device.parse(6100, invalid))
