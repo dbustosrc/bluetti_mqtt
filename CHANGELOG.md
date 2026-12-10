@@ -1,5 +1,11 @@
 # Change Log
 
+## 0.16.12
+
+* Calculate AC60/B80 net battery flow from one complete polling round of the connected packs; cancel opposing pack flows instead of adding them to the previous aggregate measurement.
+* Preserve charging/discharging MQTT identities and expose uncertainty for unsigned standby currents. Report unknown when direction is ambiguous or the pack round is incomplete or stale.
+* Keep inherited model behavior, polling commands, firmware controls and existing energy counter history unchanged.
+
 ## 0.16.11
 
 * Discover native MQTT firmware Update entities for AC60 ARM/DSP/internal BMS and both B80 packs; check at startup, daily and on demand.

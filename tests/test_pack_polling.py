@@ -116,7 +116,10 @@ class PackTests(IsolatedAsyncioTestCase):
                         await strategy.poll()
                 else:
                     await strategy.poll()
-                self.assertEqual([c.args[0]['pack_num'] for c in publish.await_args_list], expected)
+                self.assertEqual([c.args[0]['pack_num'] for c in publish.await_args_list if 'pack_num' in c.args[0]], expected)
+                result = publish.await_args_list[-1].args[0]
+                self.assertEqual(result['battery_charging_power'], None if wrong else 0)
+                self.assertEqual(result['battery_discharging_power'], None if wrong else 23 * len(expected))
                 self.assertEqual(slot, 0)
                 writes = [c.value for c in commands if not isinstance(c, ReadHoldingRegisters)]
                 self.assertEqual(writes[-3:], [0, 0, 0])
@@ -130,7 +133,8 @@ class PackTests(IsolatedAsyncioTestCase):
         strategy = AC60PackPolling(AC60('test', '123'), exchange, publish, sleep=AsyncMock())
         with self.assertRaises(ParseError):
             await strategy.poll()
-        self.assertEqual([c.args[0]['pack_num'] for c in publish.await_args_list], [1])
+        self.assertEqual([c.args[0]['pack_num'] for c in publish.await_args_list if 'pack_num' in c.args[0]], [1])
+        self.assertIsNone(publish.await_args_list[-1].args[0]['battery_charging_power'])
 
     async def test_invalid_presence_does_not_write_any_selector(self):
         for count, mask in ((0, 0), (2, 7), (1, 2), (4, 15)):
@@ -177,6 +181,7 @@ class PackTests(IsolatedAsyncioTestCase):
                 await handler._poll('test')
         packets = [await bus.queue.get() for _ in range(bus.queue.qsize())]
         packets = [message for message in packets if isinstance(message, ParserMessage)]
-        self.assertEqual([m.parsed['pack_num'] for m in packets], [2, 3, 1])
+        self.assertEqual([m.parsed['pack_num'] for m in packets if 'pack_num' in m.parsed], [2, 3, 1])
+        self.assertEqual(packets[-1].parsed['battery_discharging_power'], 69)
         self.assertTrue(all(m.device is device for m in packets))
         self.assertEqual(slot, 0)

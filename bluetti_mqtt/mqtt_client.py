@@ -813,6 +813,8 @@ class MQTTClient:
             payload_dict.update(field.home_assistant_extra)
             if device.type == 'AC60' and component == 'sensor' and id not in FIRMWARE_FIELDS:
                 payload_dict['expire_after'] = self.sensor_expiry
+                if id in ('battery_charging_power', 'battery_discharging_power'):
+                    payload_dict['json_attributes_topic'] = f'bluetti/state/{device.type}-{device.sn}/battery_flow_details'
             if id == 'firmware_download_status':
                 payload_dict['json_attributes_topic'] = f'bluetti/state/{device.type}-{device.sn}/firmware_details'
                 payload_dict['availability'] = [payload_dict['availability'][0]]
@@ -969,6 +971,10 @@ class MQTTClient:
     async def _handle_message(self, client: Client, msg: ParserMessage):
         logging.debug(f'Got a message from {msg.device}: {msg.parsed}')
         topic_prefix = f'bluetti/state/{msg.device.type}-{msg.device.sn}/'
+
+        if msg.device.type == 'AC60' and 'battery_flow_details' in msg.parsed:
+            await client.publish(topic_prefix + 'battery_flow_details',
+                payload=json.dumps(msg.parsed['battery_flow_details'], separators=(',', ':')).encode())
 
         # Publish normal fields
         fields = {**AC60_FIELDS, **(FIRMWARE_FIELDS if self.firmware_enabled else {})} if msg.device.type == 'AC60' else NORMAL_DEVICE_FIELDS

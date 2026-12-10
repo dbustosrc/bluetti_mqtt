@@ -193,7 +193,7 @@ class DeviceHandler:
             async def publish(parsed):
                 await self.bus.put(ParserMessage(device, parsed))
 
-            self.pack_pollers[address] = create_pack_poller(device, exchange, publish)
+            self.pack_pollers[address] = create_pack_poller(device, exchange, publish, self.interval)
         return self.devices[address]
 
     async def _connection_health_monitor(self, address: str):

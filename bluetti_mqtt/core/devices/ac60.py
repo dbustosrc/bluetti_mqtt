@@ -145,14 +145,6 @@ class AC60(BluettiDevice):
                     parsed[f'pack_present{slot+1}'] = bool(mask & (1 << slot))
             else:
                 parsed.pop('connected_pack_mask')
-        if address == 100 and 'battery_status' in parsed:
-            # Use voltage, current and direction from the same home-page sample.
-            voltage = Decimal(int.from_bytes(data[:2], 'big')) / 100
-            if 10 <= voltage <= 40:
-                power = voltage * abs(parsed['battery_current'])
-                status = parsed['battery_status']
-                parsed['battery_charging_power'] = power if status == 1 else Decimal(0)
-                parsed['battery_discharging_power'] = power if status == 2 else Decimal(0)
         if address == 6100:
             slot = parsed.get('pack_selector')
             expected_model = 'AC60' if slot == 0 else 'B80'
