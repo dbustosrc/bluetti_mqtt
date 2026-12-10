@@ -1,5 +1,9 @@
 # Change Log
 
+## 0.16.13
+
+* Correct the AC60 parser name for register 1510 to `inverter_phase_power`, retaining the old key as a deprecated compatibility alias. Preserve MQTT identities, battery calculations, polling and other models.
+
 ## 0.16.12
 
 * Calculate AC60/B80 net battery flow from one complete polling round of the connected packs; cancel opposing pack flows instead of adding them to the previous aggregate measurement.

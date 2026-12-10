@@ -75,7 +75,7 @@ class AC60(BluettiDevice):
         self.struct.add_uint_field('dc_output_uptime_minutes', 1410)
         self.struct.add_uint_field('ac_output_uptime_minutes', 1424)
         self.struct.add_decimal_field('ac_output_frequency', 1500, 1)
-        self.struct.add_uint_field('battery_inputoutput_power', 1510)
+        self.struct.add_uint_field('inverter_phase_power', 1510)
         self.struct.add_decimal_field('ac_output_voltage', 1511, 1)
         self.struct.add_decimal_field('ac_output_amps', 1512, 1)
 
@@ -123,6 +123,9 @@ class AC60(BluettiDevice):
 
     def parse(self, address: int, data: bytes) -> dict:
         parsed = super().parse(address, data)
+        if 'inverter_phase_power' in parsed:
+            # Deprecated parser alias; preserve callers without treating it as battery power.
+            parsed['battery_inputoutput_power'] = parsed['inverter_phase_power']
         if address == 1100 and len(data) >= 40:
             # Firmware module list: count1112, then type + little-word-order u32.
             count = int.from_bytes(data[24:26], 'big')
@@ -165,7 +168,7 @@ class AC60(BluettiDevice):
         return parsed
 
     def has_field(self, field: str):
-        return field in ('battery_charging_power', 'battery_discharging_power',
+        return field in ('battery_inputoutput_power', 'battery_charging_power', 'battery_discharging_power',
                          'pack_status', 'pack_power_magnitude', 'pack_temperature',
                          'pack_bms_firmware', 'arm_firmware', 'dsp_firmware',
                          'pack_present1', 'pack_present2', 'pack_present3') or super().has_field(field)

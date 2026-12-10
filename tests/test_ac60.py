@@ -52,6 +52,21 @@ class AC60Tests(unittest.IsolatedAsyncioTestCase):
         return {args[0]: args[1] if len(args) > 1 else kwargs['payload']
                 for args, kwargs in self.broker.publish.await_args_list}
 
+    def test_inverter_phase_name_keeps_legacy_parser_alias_without_battery_flow(self):
+        parsed = self.device.parse(1500, registers(1500, 30, {1510: 97}))
+        self.assertEqual(parsed['inverter_phase_power'], 97)
+        self.assertEqual(parsed['battery_inputoutput_power'], 97)
+        self.assertTrue(self.device.has_field('inverter_phase_power'))
+        self.assertTrue(self.device.has_field('battery_inputoutput_power'))
+        self.assertFalse(self.device.has_field_setter('inverter_phase_power'))
+        self.assertFalse(self.device.has_field_setter('battery_inputoutput_power'))
+        self.assertNotIn('battery_charging_power', parsed)
+        self.assertNotIn('battery_discharging_power', parsed)
+        self.assertNotIn('inverter_phase_power', self.device.parse(100, bytes(100)))
+        legacy = AC70('test', '123').parse(1500, registers(1500, 30, {1510: 97}))
+        self.assertNotIn('inverter_phase_power', legacy)
+        self.assertEqual(legacy['battery_inputoutput_power'], 97)
+
     async def test_dc_channels_keep_original_topics_and_discovery_ids(self):
         await self.mqtt._init_device(self.device, self.broker)
         messages = self.messages()
