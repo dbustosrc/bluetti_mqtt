@@ -7,7 +7,7 @@ configuration:
     description: Optional account password. A session token is generated in memory; credentials are never published to MQTT.
   bluetti_country:
     name: BLUETTI account country
-    description: Optional two-letter account country code, such as EC. Use the country configured in your BLUETTI account.
+    description: Optional two-letter account country code, such as EC. Retained for configuration compatibility; password sign-in does not require or send this field.
   firmware_original_serial:
     name: Original AC60 serial number
     description: Optional original full serial for firmware lookup when the reported serial is incorrect. Requires exactly one configured station; does not change its Bluetooth identity.

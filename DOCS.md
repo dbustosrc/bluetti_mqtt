@@ -13,9 +13,12 @@ codes are not translated into unverified fault descriptions.
 
 ## Account-authenticated firmware downloads
 
-Optional settings **BLUETTI username or email**, **BLUETTI account password** and
-**BLUETTI account country** configure the normal account sign-in flow. Country is
-the account's two-letter code (for example, EC). Credentials are distinct from MQTT
+Optional settings **BLUETTI username or email** and **BLUETTI account password**
+configure account sign-in. Email addresses are accepted in the username field.
+Authentication follows BLUETTI's official web sign-in flow, using uppercase SHA256
+and a two-field multipart request to the production secondary gateway. The optional
+**BLUETTI account country** setting is retained for configuration compatibility;
+it is not sent or required for password sign-in. Credentials are distinct from MQTT
 credentials. The account session token is generated in memory, never published to
 MQTT or saved with a firmware file. Home Assistant's password setting is masked;
 the underlying options file and backups still require normal administrator care.
@@ -23,6 +26,10 @@ the underlying options file and backups still require normal administrator care.
 For an AC60 reporting an incorrect serial, set **Original AC60 serial number** to
 the original full serial. The override is limited to one configured station and
 changes only cloud lookup, not Bluetooth identity, MQTT IDs or the station's serial.
+Docker also accepts `BLUETTI_FIRMWARE_ORIGINAL_SERIAL`. If present, it overrides
+the JSON field. An empty value explicitly uses the serial reported by the station,
+including when an older JSON file still contains an override. No original serial
+is built into the image or supplied as a default.
 
 Two Home Assistant buttons are provided: **Check Firmware Availability** and
 **Download DSP Firmware**. Actions run on demand, away from the Bluetooth polling
@@ -44,6 +51,7 @@ environment:
   BLUETTI_CLOUD_USERNAME: ""
   BLUETTI_CLOUD_PASSWORD: ""
   BLUETTI_CLOUD_COUNTRY: ""
+  BLUETTI_FIRMWARE_ORIGINAL_SERIAL: ""
 ```
 
 Use [examples/firmware-options.json](examples/firmware-options.json) and restrict

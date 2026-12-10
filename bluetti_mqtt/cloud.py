@@ -1,8 +1,8 @@
 """Account authentication and download-only firmware access; no device transport.
 
-The client identifiers mirror Android3.2.1. Account passwords, password-derived
+Account sign-in follows the official web SsoUtil.getLogin flow. Account passwords, password-derived
 material and session tokens must never be logged, persisted in manifests or sent
-to MQTT. The optional crypto import is needed only when signing into an account.
+to MQTT.
 """
 import hashlib
 import json
@@ -18,7 +18,7 @@ import uuid
 APP_KEY = '1783AF460D4D0615365940C9D3A'
 GATEWAY_CREDENTIAL = 'osUZ8ygqt1s/awsURLTwupGKN/CH8sRRODw/lZLlrv49jdBtu7UuRqxUkYHH6jWswlLPybPJ2WShH/r928K10amSgY0pWE2+eeijxYovV9DIcRgwZhBbSQ=='
 BASE = 'https://gw.bluettipower.com'
-LOGIN = 'https://sso.bluettipower.com/accessToken'
+LOGIN = 'https://gwpry.bluettipower.com/accessToken'
 LOOKUP = '/api/blusmartprod/device/firmware/v3/latest/firmwareVerList/batch'
 MAX_PACKAGE_BYTES = 32 * 1024 * 1024
 
@@ -32,14 +32,20 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
         raise CloudError('unexpected_redirect')
 
 
-def password_fields(password):
-    from Crypto.Cipher import AES
-    from Crypto.Util.Padding import pad
-    # Exact Android p6.k flow: uppercaseSHA256; ASCII uppercaseMD5 as AES256key.
-    digest = hashlib.sha256(password.encode('utf-8')).hexdigest().upper()
-    key = hashlib.md5(digest.encode('ascii')).hexdigest().upper().encode('ascii')
-    encrypted = AES.new(key, AES.MODE_ECB).encrypt(pad(password.encode('utf-8'), 16))
-    return {'password': digest, 'encryptedpwd': encrypted.hex()}
+def login_form(username, password):
+    # Official web login uses two multipart fields, without Android encryptedpwd.
+    boundary = '----BluettiLogin' + uuid.uuid4().hex
+    if '@' in username:
+        username = username.translate(str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                                                   'abcdefghijklmnopqrstuvwxyz'))
+    if '\r' in username or '\n' in username:
+        raise CloudError('invalid_username')
+    fields = {'username': username,
+              'password': hashlib.sha256(password.encode('utf-8')).hexdigest().upper()}
+    body = b''.join((f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'
+                     f'\r\n\r\n{value}\r\n').encode('utf-8') for name, value in fields.items())
+    body += f'--{boundary}--\r\n'.encode('ascii')
+    return body, f'multipart/form-data; boundary={boundary}'
 
 
 def display_version(raw):
@@ -77,6 +83,9 @@ class FirmwareConfig:
                              ('bluetti_country', 'BLUETTI_CLOUD_COUNTRY')):
                 if os.environ.get(env):
                     value[key] = os.environ[env]
+            if 'BLUETTI_FIRMWARE_ORIGINAL_SERIAL' in os.environ:
+                # An explicitly empty override selects the station's reported serial.
+                value['firmware_original_serial'] = os.environ['BLUETTI_FIRMWARE_ORIGINAL_SERIAL']
             return cls(value)
         except (OSError, ValueError, TypeError):
             raise CloudError('invalid_configuration') from None
@@ -110,7 +119,7 @@ class BluettiCloud:
     def _headers(self):
         return {'Accept': 'application/json', 'User-Agent': 'okhttp/4.12.0',
                 'x-app-key': APP_KEY, 'x-app-ver': '3.2.1', 'x-os': 'android',
-                'x-os-ver': '11', 'x-device-id': self._device_id,
+                'x-os-ver': '3131', 'x-device-id': self._device_id,
                 'Accept-Language': 'en-US'}
 
     @staticmethod
@@ -126,11 +135,9 @@ class BluettiCloud:
     def login(self):
         if not self.config.configured:
             raise CloudError('not_configured')
-        fields = {'username': self.config.username, 'phoneCountry': '', 'passOpen': '',
-                  'authType': '', 'verifyCode': '', 'country': self.config.country,
-                  **password_fields(self.config.password)}
-        headers = {**self._headers(), 'Content-Type': 'application/x-www-form-urlencoded'}
-        raw, _ = self._request('POST', LOGIN, headers, urllib.parse.urlencode(fields).encode())
+        body, content_type = login_form(self.config.username, self.config.password)
+        headers = {**self._headers(), 'Content-Type': content_type}
+        raw, _ = self._request('POST', LOGIN, headers, body)
         value = self._json(raw)
         token = (value.get('data') or {}).get('token') if isinstance(value.get('data'), dict) else None
         if value.get('code', value.get('msgCode')) != 0 or not isinstance(token, str) or not token:

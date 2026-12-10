@@ -2,15 +2,16 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+from email.parser import BytesParser
+from email.policy import default
 import tempfile
 import threading
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
-from urllib.parse import parse_qs
 
 from paho.mqtt.client import MQTTMessage
 from bluetti_mqtt.bus import EventBus, FirmwareCommandMessage, ParserMessage
-from bluetti_mqtt.cloud import BluettiCloud, CloudError, FirmwareConfig, LOGIN, password_fields
+from bluetti_mqtt.cloud import BluettiCloud, CloudError, FirmwareConfig, LOGIN, login_form
 from bluetti_mqtt.core import AC60
 from bluetti_mqtt.firmware import FirmwareService
 from bluetti_mqtt.mqtt_client import MQTTClient
@@ -27,11 +28,22 @@ def package(data=b'synthetic-firmware-fixture'):
             'encrypted': False, 'downloadUrl': 'https://oss.bluettipower.com/fixture.bin'}
 
 
+def parse_form(body, content_type):
+    message = BytesParser(policy=default).parsebytes(
+        ('Content-Type: ' + content_type + '\r\n\r\n').encode() + body)
+    return {part.get_param('name', header='content-disposition'): part.get_content()
+            for part in message.iter_parts()}
+
+
 class CloudTests(TestCase):
-    def test_password_protocol_matches_independent_java_vector(self):
-        fields = password_fields('synthetic-test-only-ñ')
-        self.assertEqual(fields['password'], '7793B2AA74CB17C49D84B47B6086C389A8C9C4C92BD11BEFAE3687D51EB12016')
-        self.assertEqual(fields['encryptedpwd'], 'd3f7701e6cef2f5635cedd69eb086c3eb77ac5dd6e28163f8a2272dfbd48953f')
+    def test_web_form_preserves_password_and_normalizes_email(self):
+        body, content_type = login_form('Test@Example.invalid', 'synthetic-test-only-ñ')
+        fields = parse_form(body, content_type)
+        self.assertEqual(fields, {'username': 'test@example.invalid',
+            'password': '7793B2AA74CB17C49D84B47B6086C389A8C9C4C92BD11BEFAE3687D51EB12016'})
+        self.assertNotIn('synthetic-test-only', body.decode())
+        with self.assertRaisesRegex(CloudError, 'invalid_username'):
+            login_form('test\r\ninjection', 'synthetic')
 
     def test_login_catalog_token_refresh_and_no_secret_download_headers(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -40,10 +52,12 @@ class CloudTests(TestCase):
             def request(method, url, headers, body=None, limit=None):
                 calls.append((method, url, dict(headers), body))
                 if url == LOGIN:
-                    form = parse_qs(body.decode(), keep_blank_values=True)
+                    form = parse_form(body, headers['Content-Type'])
                     self.assertNotIn('synthetic-test-only-ñ', body.decode())
-                    self.assertEqual(form['username'], ['test@example.invalid'])
-                    self.assertEqual(form['country'], ['EC'])
+                    self.assertEqual(form['username'], 'test@example.invalid')
+                    self.assertEqual(set(form), {'username', 'password'})
+                    self.assertEqual(headers['x-os-ver'], '3131')
+                    self.assertEqual(url, 'https://gwpry.bluettipower.com/accessToken')
                     self.assertNotIn('Authorization', headers)
                     return json.dumps({'code': 0, 'data': {'token': 'test-session-token'}}).encode(), {}
                 if method == 'GET':
@@ -106,6 +120,11 @@ class CloudTests(TestCase):
                 self.assertTrue(FirmwareConfig.load(path).configured)
             with self.assertRaises(CloudError):
                 FirmwareConfig({'firmware_original_serial': 'AC30012345'})
+            path.write_text(json.dumps({'firmware_original_serial': 'AC602316000856998'}))
+            with patch.dict('os.environ', {'BLUETTI_FIRMWARE_ORIGINAL_SERIAL': 'AC601234567890'}):
+                self.assertEqual(FirmwareConfig.load(path).original_serial, 'AC601234567890')
+            with patch.dict('os.environ', {'BLUETTI_FIRMWARE_ORIGINAL_SERIAL': ''}):
+                self.assertEqual(FirmwareConfig.load(path).original_serial, '')
 
 
 class FirmwareServiceTests(IsolatedAsyncioTestCase):
@@ -184,6 +203,9 @@ class FirmwareServiceTests(IsolatedAsyncioTestCase):
             service.address_count = 2
             with self.assertRaisesRegex(CloudError, 'requires_one_device'):
                 await service._perform(FirmwareCommandMessage(device, 'firmware_check'))
+            with patch.dict('os.environ', {'BLUETTI_FIRMWARE_ORIGINAL_SERIAL': ''}):
+                await service._perform(FirmwareCommandMessage(device, 'firmware_check'))
+                self.assertEqual(seen[-1][0], 'AC6066666666')
 
     async def test_empty_credentials_do_not_call_cloud_and_busy_commands_coalesce(self):
         with tempfile.TemporaryDirectory() as folder:

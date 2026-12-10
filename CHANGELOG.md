@@ -1,5 +1,12 @@
 # Change Log
 
+## 0.16.9
+
+* Fix valid account credentials being rejected by the Android-specific sign-in flow: use BLUETTI's official web multipart login at the secondary production gateway.
+* Accept email addresses in the username field, omit the country from password sign-in, and remove the unused AES dependency.
+* Preserve existing account settings, diagnostic entities, Bluetooth behavior and download-only firmware actions.
+* Add optional `BLUETTI_FIRMWARE_ORIGINAL_SERIAL`; an empty value uses the station's reported serial for firmware queries.
+
 ## 0.16.8
 
 * Expose AC60 and B80 firmware-reported state of health, average temperatures, BMS versions and raw diagnostic states using existing polling blocks.
