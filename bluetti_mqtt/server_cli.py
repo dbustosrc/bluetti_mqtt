@@ -9,6 +9,7 @@ import sys
 from bluetti_mqtt.bluetooth import scan_devices
 from bluetti_mqtt.bus import EventBus
 from bluetti_mqtt.device_handler import DeviceHandler
+from bluetti_mqtt.core import AC60
 from bluetti_mqtt.mqtt_client import MQTTClient
 from bluetti_mqtt.firmware import FirmwareService
 
@@ -132,7 +133,8 @@ class CommandLineHandler:
         self.background_tasks.add(bluetooth_task)
         bluetooth_task.add_done_callback(self.background_tasks.discard)
         if args.firmware_config:
-            service = FirmwareService(bus, args.firmware_config, len(addresses))
+            service = FirmwareService(bus, args.firmware_config, len(addresses),
+                                      freshness_seconds=AC60.telemetry_timeout(args.interval))
             task = loop.create_task(service.run())
             self.background_tasks.add(task)
             task.add_done_callback(self.background_tasks.discard)

@@ -9,11 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
-import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from bluetti_mqtt.reports import private_write
 
 APP_KEY = '1783AF460D4D0615365940C9D3A'
 GATEWAY_CREDENTIAL = 'osUZ8ygqt1s/awsURLTwupGKN/CH8sRRODw/lZLlrv49jdBtu7UuRqxUkYHH6jWswlLPybPJ2WShH/r928K10amSgY0pWE2+eeijxYovV9DIcRgwZhBbSQ=='
@@ -146,19 +146,35 @@ class BluettiCloud:
         self._token = token
 
     def check(self, serial, versions):
-        if not re.fullmatch(r'AC60\d{8,20}', serial):
-            raise CloudError('invalid_device_serial')
-        if set(versions) != {1, 2, 3} or any(not isinstance(v, int) or v <= 0 for v in versions.values()):
-            raise CloudError('waiting_for_firmware_versions')
+        return self.check_targets([{'sn': serial, 'model': 'AC60', 'firmwareVers': [
+            {'firmwareId': module, 'ver': v} for module, v in sorted(versions.items())]}])[0]['versions']
+
+    def check_targets(self, targets):
+        if not targets or len(targets) > 3:
+            raise CloudError('invalid_firmware_targets')
+        expected = {}
+        for target in targets:
+            model, serial = target.get('model'), target.get('sn')
+            modules = {1, 2, 3} if model == 'AC60' else {7} if model == 'B80' else set()
+            if not modules or not isinstance(serial, str) or not re.fullmatch(model + r'\d{8,20}', serial):
+                raise CloudError('invalid_device_serial')
+            versions = target.get('firmwareVers', [])
+            if ({v.get('firmwareId') for v in versions} != modules or len(versions) != len(modules)
+                    or any(type(v.get('ver')) is not int or v['ver'] <= 0 for v in versions)):
+                raise CloudError('waiting_for_firmware_versions')
+            if model == 'B80' and target.get('masterDeviceModel') != 'AC60':
+                raise CloudError('invalid_master_model')
+            key = (model, serial)
+            if key in expected:
+                raise CloudError('duplicate_firmware_target')
+            expected[key] = target
         if not self._token:
             self.login()
-        body = [{'sn': serial, 'model': 'AC60', 'firmwareVers': [
-            {'firmwareId': module, 'ver': version} for module, version in sorted(versions.items())]}]
         url = BASE + LOOKUP + '?' + urllib.parse.urlencode({'gwcredentials': GATEWAY_CREDENTIAL})
         for attempt in range(2):
             headers = {**self._headers(), 'Authorization': self._token, 'Content-Type': 'application/json'}
             try:
-                raw, _ = self._request('POST', url, headers, json.dumps(body).encode())
+                raw, _ = self._request('POST', url, headers, json.dumps(targets).encode())
                 value = self._json(raw)
             except CloudError as error:
                 if str(error) != 'http_401' or attempt:
@@ -172,24 +188,48 @@ class BluettiCloud:
             if code != 0:
                 raise CloudError('firmware_lookup_failed')
             data = value.get('data')
-            if not isinstance(data, list) or len(data) != 1:
+            if not isinstance(data, list) or len(data) != len(expected):
                 raise CloudError('invalid_firmware_catalog')
-            item = data[0]
-            if item.get('sn') != serial or item.get('model') != 'AC60' or not isinstance(item.get('versions'), list):
-                raise CloudError('firmware_identity_mismatch')
-            return item['versions']
+            found = {}
+            for item in data:
+                if not isinstance(item, dict):
+                    raise CloudError('invalid_firmware_catalog')
+                key = (item.get('model'), item.get('sn'))
+                if key not in expected or key in found or not isinstance(item.get('versions'), list):
+                    raise CloudError('firmware_identity_mismatch')
+                for package in item['versions']:
+                    if (not isinstance(package, dict)
+                            or package.get('sn') not in (None, key[1])
+                            or package.get('model') not in (None, key[0])):
+                        raise CloudError('firmware_identity_mismatch')
+                found[key] = item
+            return [found[key] for key in expected]
         raise CloudError('authentication_failed')
 
-    def download(self, package):
-        # Only the AC60 DSP download has been verified on this hardware family.
+    def download(self, package, *, model='AC60', serial=None, current_version=None):
         try:
             version = str(package['version'])
             size = int(package['fileSize'])
             digest = package['fileMd5'].lower()
-            if (package['firmwareType'] != 2 or not re.fullmatch(r'2070\d{2}', version)
+            module = ({1: 'ARM', 2: 'DSP', 3: 'BMS'} if model == 'AC60'
+                      else {7: 'BMS'} if model == 'B80' else {}).get(package['firmwareType'])
+            if current_version is None:
+                compatible = model == 'AC60' and module == 'DSP' and re.fullmatch(r'2070\d{2}', version)
+            else:
+                compatible = (type(current_version) is int and current_version > 0
+                              and version.isdigit() and len(version) == 6
+                              and int(version) // 100 == current_version // 100
+                              and int(version) > current_version)
+            if (type(package['firmwareType']) is not int or not module or not compatible
                     or package.get('encrypted') or not 0 < size <= MAX_PACKAGE_BYTES
                     or not re.fullmatch(r'[a-f0-9]{32}', digest)):
                 raise CloudError('unsupported_firmware_package')
+            if serial is not None and not re.fullmatch(model + r'\d{8,20}', serial):
+                raise CloudError('invalid_device_serial')
+            if package.get('model') not in (None, model) or package.get('sn') not in (None, serial):
+                raise CloudError('firmware_identity_mismatch')
+            if model == 'B80' and serial is None:
+                raise CloudError('invalid_device_serial')
             url = package['downloadUrl']
             parsed = urllib.parse.urlsplit(url)
             if (parsed.scheme != 'https' or parsed.hostname != 'oss.bluettipower.com'
@@ -204,21 +244,16 @@ class BluettiCloud:
         sha = hashlib.sha256(raw).hexdigest()
         folder = self.config.directory
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        name = f'AC60_DSP_{display_version(version)}_{sha[:12]}.bin'
+        suffix = '_' + serial if model == 'B80' else ''
+        name = f'{model}_{module}_{display_version(version)}{suffix}_{sha[:12]}.bin'
         target = folder / name
-        manifest = {'model': 'AC60', 'module': 'DSP', 'version': display_version(version),
+        manifest = {'model': model, 'module': module, 'version': display_version(version),
                     'firmware_id': package.get('firmwareId'), 'filename': name,
                     'bytes': size, 'md5': digest, 'sha256': sha,
                     'integrity_verified': True, 'installation_validated': False}
+        if serial is not None:
+            manifest['target_serial'] = serial
         for path, data in ((target, raw),
                            (target.with_suffix('.json'), json.dumps(manifest, indent=2).encode())):
-            temporary = None
-            try:
-                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
-                    temporary = Path(stream.name)
-                    stream.write(data)
-                os.replace(temporary, path)
-            finally:
-                if temporary is not None and temporary.exists():
-                    temporary.unlink()
+            private_write(path, data)
         return manifest

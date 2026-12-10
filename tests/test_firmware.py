@@ -171,12 +171,12 @@ class FirmwareServiceTests(IsolatedAsyncioTestCase):
             class Client:
                 def __init__(self, settings):
                     pass
-                def check(self, sn, versions):
-                    seen.append((sn, versions))
+                def check_targets(self, targets):
+                    seen.append((targets[0]['sn'], {v['firmwareId']: v['ver'] for v in targets[0]['firmwareVers']}))
                     entered.set()
                     release.wait(2)
-                    return [package()]
-                def download(self, item):
+                    return [{'sn': t['sn'], 'model': t['model'], 'versions': [package()]} for t in targets]
+                def download(self, item, **target):
                     return {'filename': 'fixture.bin', 'version': '2070.05', 'sha256': 'fixture'}
             bus = EventBus()
             service = FirmwareService(bus, options, 1, Client)

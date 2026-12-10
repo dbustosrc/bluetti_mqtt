@@ -10,6 +10,7 @@ from aiomqtt import Client, MqttError, Will
 from paho.mqtt.client import MQTTMessage
 from bluetti_mqtt.bus import AvailabilityMessage, CommandMessage, EventBus, FirmwareCommandMessage, ParserMessage
 from bluetti_mqtt.core import AC60, BluettiDevice
+from bluetti_mqtt.firmware import COMPONENTS, FIRMWARE_ACTIONS
 
 
 @unique
@@ -30,7 +31,7 @@ class MqttFieldConfig:
     id_override: Optional[str] = None  # Used to override Home Assistant field id
 
 
-COMMAND_TOPIC_RE = re.compile(r'^bluetti/command/(\w+)-(\d+)/([a-z_]+)$')
+COMMAND_TOPIC_RE = re.compile(r'^bluetti/command/(\w+)-(\d+)/([a-z_][a-z_0-9]*)$')
 NORMAL_DEVICE_FIELDS = {
     'dc_input_power': MqttFieldConfig(
         type=MqttFieldType.NUMERIC,
@@ -518,6 +519,16 @@ FIRMWARE_FIELDS = {
         'device_class': 'enum', 'options': ['idle', 'not_configured', 'checking',
             'up_to_date', 'available', 'downloading', 'downloaded', 'error'],
     }),
+    **{f'firmware_status_{key}': MqttFieldConfig(MqttFieldType.TEXT, False, False, {
+        'name': label + ' Firmware Status', 'entity_category': 'diagnostic',
+        'device_class': 'enum', 'options': ['checking', 'no_update_offered', 'available',
+            'downloading', 'downloaded', 'error', 'not_present', 'unavailable', 'unsupported'],
+    }) for key, label in (('arm', 'ARM'), ('dsp', 'DSP'), ('bms', 'Internal BMS'),
+                         ('pack2', 'Battery Pack 2 BMS'), ('pack3', 'Battery Pack 3 BMS'))},
+    'diagnostic_report_status': MqttFieldConfig(MqttFieldType.TEXT, False, False, {
+        'name': 'Diagnostic Report Status', 'entity_category': 'diagnostic',
+        'device_class': 'enum', 'options': ['idle', 'exported', 'error'],
+    }),
 }
 AC60_FIELDS = {
     **NORMAL_DEVICE_FIELDS,
@@ -804,6 +815,11 @@ class MQTTClient:
             if id == 'firmware_download_status':
                 payload_dict['json_attributes_topic'] = f'bluetti/state/{device.type}-{device.sn}/firmware_details'
                 payload_dict['availability'] = [payload_dict['availability'][0]]
+            elif id in FIRMWARE_FIELDS:
+                attributes = (id.replace('firmware_status_', 'firmware_details_')
+                              if id.startswith('firmware_status_') else 'diagnostic_report_details')
+                payload_dict['json_attributes_topic'] = f'bluetti/state/{device.type}-{device.sn}/{attributes}'
+                payload_dict['availability'] = [payload_dict['availability'][0]]
 
             return json.dumps(payload_dict, separators=(',', ':'))
 
@@ -870,7 +886,13 @@ class MQTTClient:
 
         if self.firmware_enabled and device.type == 'AC60':
             for name, label in (('firmware_check', 'Check Firmware Availability'),
-                                ('firmware_download', 'Download DSP Firmware')):
+                                ('firmware_download', 'Download DSP Firmware'),
+                                ('firmware_download_arm', 'Download ARM Firmware'),
+                                ('firmware_download_bms', 'Download Internal BMS Firmware'),
+                                ('firmware_download_pack2', 'Download Battery Pack 2 BMS Firmware'),
+                                ('firmware_download_pack3', 'Download Battery Pack 3 BMS Firmware'),
+                                ('firmware_download_all', 'Download All Available Firmware'),
+                                ('diagnostics_export', 'Export Diagnostic Report')):
                 config = json.loads(payload(name, 'button', MqttFieldConfig(
                     MqttFieldType.BUTTON, False, False, {'name': label, 'entity_category': 'config'})))
                 config.pop('state_topic')
@@ -895,7 +917,7 @@ class MQTTClient:
             logging.warn(f'unknown device: {m[1]} {m[2]}')
             return
 
-        if self.firmware_enabled and device.type == 'AC60' and m[3] in ('firmware_check', 'firmware_download'):
+        if self.firmware_enabled and device.type == 'AC60' and m[3] in FIRMWARE_ACTIONS:
             if not mqtt_message.retain and mqtt_message.payload == b'PRESS':
                 await self.bus.put(FirmwareCommandMessage(device, m[3]))
             return
@@ -955,9 +977,12 @@ class MQTTClient:
             await client.publish(topic_prefix + name, payload=payload.encode(),
                                  **({'retain': True} if name in FIRMWARE_FIELDS else {}))
 
-        if self.firmware_enabled and msg.device.type == 'AC60' and 'firmware_details' in msg.parsed:
-            await client.publish(topic_prefix + 'firmware_details',
-                payload=json.dumps(msg.parsed['firmware_details'], separators=(',', ':')).encode(), retain=True)
+        if self.firmware_enabled and msg.device.type == 'AC60':
+            for key in ('firmware_details', 'diagnostic_report_details',
+                        *('firmware_details_' + component for component in COMPONENTS)):
+                if key in msg.parsed:
+                    await client.publish(topic_prefix + key,
+                        payload=json.dumps(msg.parsed[key], separators=(',', ':')).encode(), retain=True)
 
         # Publish battery pack data
         pack_details = self._build_pack_details(msg.parsed)

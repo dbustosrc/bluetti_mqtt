@@ -31,14 +31,42 @@ the JSON field. An empty value explicitly uses the serial reported by the statio
 including when an older JSON file still contains an override. No original serial
 is built into the image or supplied as a default.
 
-Two Home Assistant buttons are provided: **Check Firmware Availability** and
-**Download DSP Firmware**. Actions run on demand, away from the Bluetooth polling
-loop. Retained commands are ignored. The status sensor contains the last result
-and download metadata. Downloads support the verified unencrypted AC60 DSP2070
-firmware family; other component families or encrypted packages return an explicit
-unsupported-package result. Firmware files are saved only after size and vendor
+**Check Firmware Availability** queries the AC60 ARM, DSP and internal BMS, and
+each present B80's PACK_BMS using its own model, serial and AC60 master model.
+Firmware versions and pack presence must be fresh; absent or stale packs are not
+queried using old identities. The original-serial override applies only to AC60.
+Each component has a **Firmware Status** entity with installed/available versions
+and the last check or download result. `no_update_offered` means the server returned
+no newer package; it does not prove that no other firmware exists.
+
+The existing **Download DSP Firmware** button keeps its identity and DSP-only scope.
+Additional buttons download **ARM**, **Internal BMS**, **Battery Pack 2 BMS**,
+**Battery Pack 3 BMS**, or **All Available Firmware**. Actions run on demand, away
+from Bluetooth polling; retained commands are ignored. Only newer, unencrypted
+packages of the same component/version family are downloaded. Unsupported encrypted
+packages and mismatched families receive an explicit status, never an inferred
+compatible result. A failed download does not discard another component's result.
+Firmware files are saved only after size and vendor
 MD5 checks, with a SHA256 manifest. This verifies integrity, not a manufacturer
 signature or physical installation compatibility. There is no firmware installer.
+
+## Exportable diagnostics
+
+**Export Diagnostic Report** writes a private JSON snapshot under
+`/data/firmware/diagnostics/`, with a distinct filename for each export. The
+**Diagnostic Report Status** entity provides its relative filename and creation
+time. Docker installations find these files in the mounted firmware directory;
+they can be copied through the host's authenticated administration tools.
+No additional Bluetooth reads or account login are required for export.
+
+Reports contain station/pack identities, available register readings with sample
+timestamps, bridge version, the last component catalog and measurement limitations.
+Samples are sequential, not simultaneous. Unsupported cell/NTC measurements are
+not invented. Account configuration, passwords, tokens and authenticated URLs are
+excluded. Raw diagnostic codes remain uninterpreted where their meaning has not
+been verified for AC60/B80.
+
+## Docker configuration
 
 For standalone Docker, mount a private JSON file and a writable download directory:
 

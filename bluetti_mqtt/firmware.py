@@ -1,19 +1,33 @@
 """On-demand firmware workflow, isolated from Bluetooth commands and polling."""
 import asyncio
+from decimal import Decimal
 from datetime import datetime, timezone
+from functools import partial
 import logging
+import time
 
 from bluetti_mqtt.bus import ParserMessage
 from bluetti_mqtt.cloud import BluettiCloud, CloudError, FirmwareConfig, display_version
+from bluetti_mqtt.reports import DiagnosticReport
+
+COMPONENTS = ('arm', 'dsp', 'bms', 'pack2', 'pack3')
+FIRMWARE_ACTIONS = {'firmware_check', 'firmware_download', 'firmware_download_all',
+                    'diagnostics_export', *('firmware_download_' + key for key in COMPONENTS)}
 
 
 class FirmwareService:
-    def __init__(self, bus, config_path, address_count, client_factory=BluettiCloud):
+    def __init__(self, bus, config_path, address_count, client_factory=BluettiCloud, freshness_seconds=45):
         self.bus = bus
         self.config_path = config_path
         self.address_count = address_count
         self.client_factory = client_factory
         self.versions = {}
+        self.packs = {}
+        self.seen = {}
+        self.presence = {}
+        self.catalog = {}
+        self.reports = DiagnosticReport()
+        self.freshness_seconds = freshness_seconds
         self.queue = asyncio.Queue(maxsize=1)
         self._busy = False
         self._initialized = set()
@@ -23,12 +37,25 @@ class FirmwareService:
     async def observe(self, message):
         if message.device.type != 'AC60':
             return
+        self.reports.observe(message.device, message.parsed)
+        address, now = message.device.address, time.monotonic()
+        seen = self.seen.setdefault(address, {})
         versions = self.versions.setdefault(message.device.address, {})
         for key, module in (('arm_firmware', 1), ('dsp_firmware', 2)):
             if key in message.parsed:
-                versions[module] = int(round(float(message.parsed[key]) * 100))
+                versions[module] = int(Decimal(str(message.parsed[key])) * 100)
+                seen[module] = now
         if message.parsed.get('pack_num') == 1 and 'pack_bms_firmware' in message.parsed:
-            versions[3] = int(round(float(message.parsed['pack_bms_firmware']) * 100))
+            versions[3] = int(Decimal(str(message.parsed['pack_bms_firmware'])) * 100)
+            seen[3] = now
+        if 'pack_num' in message.parsed and 'pack_bms_firmware' in message.parsed:
+            p = message.parsed
+            if p.get('battery_type') in ('AC60', 'B80') and p.get('pack_serial_number'):
+                self.packs.setdefault(address, {})[p['pack_num']] = {
+                    'model': p['battery_type'], 'sn': p['battery_type'] + str(p['pack_serial_number']),
+                    'version': int(Decimal(str(p['pack_bms_firmware'])) * 100), 'seen': now}
+        if 'connected_pack_mask' in message.parsed:
+            self.presence[address] = (message.parsed['connected_pack_mask'], now)
         if message.device.address not in self._initialized:
             self._initialized.add(message.device.address)
             try:
@@ -36,9 +63,10 @@ class FirmwareService:
             except CloudError:
                 configured = False
             await self.publish(message.device, 'idle' if configured else 'not_configured')
+            await self.bus.put(ParserMessage(message.device, {'diagnostic_report_status': 'idle'}))
 
     async def command(self, message):
-        if message.device.type == 'AC60' and message.action in ('firmware_check', 'firmware_download'):
+        if message.device.type == 'AC60' and message.action in FIRMWARE_ACTIONS:
             if not self._busy and self.queue.empty():
                 self.queue.put_nowait(message)
 
@@ -56,44 +84,149 @@ class FirmwareService:
                 await self._perform(message)
             except CloudError as error:
                 logging.warning('Firmware action: %s', error)
-                await self.publish(message.device, 'not_configured' if str(error) == 'not_configured'
-                                   else 'error', error_code=str(error))
+                if message.action == 'diagnostics_export':
+                    await self.bus.put(ParserMessage(message.device, {'diagnostic_report_status': 'error',
+                        'diagnostic_report_details': {'error_code': str(error)}}))
+                else:
+                    await self.publish(message.device, 'not_configured' if str(error) == 'not_configured'
+                                       else 'error', error_code=str(error))
             except Exception:
                 # Network libraries may put secrets in exception strings; never echo them.
                 logging.warning('Firmware action failed')
-                await self.publish(message.device, 'error', error_code='operation_failed')
+                if message.action == 'diagnostics_export':
+                    await self.bus.put(ParserMessage(message.device, {'diagnostic_report_status': 'error',
+                        'diagnostic_report_details': {'error_code': 'operation_failed'}}))
+                else:
+                    await self.publish(message.device, 'error', error_code='operation_failed')
             finally:
                 self._busy = False
                 self.queue.task_done()
 
+    def _lookup_serial(self, device, settings):
+        if settings.original_serial and self.address_count != 1:
+            raise CloudError('original_serial_requires_one_device')
+        return settings.original_serial or device.type + str(device.sn)
+
+    def _targets(self, device, serial):
+        now = time.monotonic()
+        versions = dict(self.versions.get(device.address, {}))
+        seen = self.seen.get(device.address, {})
+        if set(versions) != {1, 2, 3} or any(now - seen.get(key, 0) > self.freshness_seconds for key in versions):
+            raise CloudError('waiting_for_firmware_versions')
+        requests = [{'sn': serial, 'model': 'AC60', 'firmwareVers': [
+            {'firmwareId': key, 'ver': value} for key, value in sorted(versions.items())]}]
+        records = [{'component': key, 'model': 'AC60', 'serial': serial, 'module': module,
+                    'current': versions[module], 'status': 'checking'}
+                   for key, module in (('arm', 1), ('dsp', 2), ('bms', 3))]
+        mask, at = self.presence.get(device.address, (0, 0))
+        for slot in (2, 3):
+            record = {'component': f'pack{slot}', 'model': 'B80', 'module': 7}
+            pack = self.packs.get(device.address, {}).get(slot)
+            if now - at > self.freshness_seconds:
+                record['status'] = 'unavailable'
+            elif not mask & (1 << (slot - 1)):
+                record['status'] = 'not_present'
+            elif not pack or now - pack['seen'] > self.freshness_seconds or pack['model'] != 'B80':
+                record['status'] = 'unavailable'
+            else:
+                record.update(serial=pack['sn'], current=pack['version'], status='checking')
+                requests.append({'sn': pack['sn'], 'model': 'B80', 'masterDeviceModel': 'AC60',
+                                 'firmwareVers': [{'firmwareId': 7, 'ver': pack['version']}]})
+            records.append(record)
+        return requests, records
+
+    async def _publish_components(self, device, records):
+        self.catalog[device.address] = records
+        for record in records:
+            key = record['component']
+            await self.bus.put(ParserMessage(device, {
+                f'firmware_status_{key}': record['status'], f'firmware_details_{key}': record}))
+
     async def _perform(self, message):
         device = message.device
         settings = FirmwareConfig.load(self.config_path)
+        serial = self._lookup_serial(device, settings)
+        loop = asyncio.get_running_loop()
+        if message.action == 'diagnostics_export':
+            exported = await loop.run_in_executor(None, self.reports.export, device,
+                settings.directory, serial, list(self.catalog.get(device.address, [])))
+            await self.bus.put(ParserMessage(device, {'diagnostic_report_status': 'exported',
+                'diagnostic_report_details': exported}))
+            return
         if not settings.configured:
             raise CloudError('not_configured')
-        if settings.original_serial and self.address_count != 1:
-            raise CloudError('original_serial_requires_one_device')
-        serial = settings.original_serial or device.type + str(device.sn)
-        versions = dict(self.versions.get(device.address, {}))
+        requests, records = self._targets(device, serial)
         await self.publish(device, 'checking')
+        await self._publish_components(device, records)
         cloud = self.client_factory(settings)
-        loop = asyncio.get_running_loop()
-        packages = await loop.run_in_executor(None, cloud.check, serial, versions)
-        dsp = [p for p in packages if p.get('firmwareType') == 2]
-        available = [p for p in dsp if str(p.get('version', '')).isdigit()
-                     and int(p['version']) > versions[2]]
+        try:
+            catalog = await loop.run_in_executor(None, cloud.check_targets, requests)
+        except CloudError as error:
+            for record in records:
+                if record['status'] == 'checking':
+                    record.update(status='error', error_code=str(error))
+            await self._publish_components(device, records)
+            raise
+        packages = {(item['model'], item['sn']): item['versions'] for item in catalog}
+        available = []
+        for record in records:
+            if record['status'] != 'checking':
+                continue
+            record['installed_version'] = display_version(record.pop('current'))
+            current = int(Decimal(record['installed_version']) * 100)
+            offered = [p for p in packages[(record['model'], record['serial'])]
+                       if p.get('firmwareType') == record['module'] and str(p.get('version', '')).isdigit()
+                       and int(p['version']) > current and p.get('hasNewVersion') is not False]
+            record.update(status='no_update_offered', available_version=None)
+            if not offered:
+                continue
+            package = max(offered, key=lambda p: int(p['version']))
+            record.update(available_version=display_version(package['version']),
+                          encrypted=bool(package.get('encrypted')), firmware_id=package.get('firmwareId'))
+            if len(str(package['version'])) != 6 or int(package['version']) // 100 != current // 100:
+                record.update(status='unsupported', error_code='firmware_family_mismatch')
+            elif package.get('encrypted'):
+                record.update(status='unsupported', error_code='encrypted_package_not_supported')
+            else:
+                record['status'] = 'available'
+                available.append((record, package, current))
         checked = datetime.now(timezone.utc).isoformat()
-        details = {'checked_at': checked, 'available_version': None,
-                   'offered_components': sorted({p.get('firmwareType') for p in packages
-                                                 if isinstance(p.get('firmwareType'), int)})}
-        if not available:
-            await self.publish(device, 'up_to_date', **details)
-            return
-        package = max(available, key=lambda p: int(p['version']))
-        details['available_version'] = display_version(package['version'])
+        for record in records:
+            record['checked_at'] = checked
+        await self._publish_components(device, records)
+        details = {'checked_at': checked,
+            'available_version': next(r.get('available_version') for r in records if r['component'] == 'dsp'),
+            'targets': records, 'offered_components': sorted({p.get('firmwareType')
+                for group in packages.values() for p in group if type(p.get('firmwareType')) is int})}
         if message.action == 'firmware_check':
-            await self.publish(device, 'available', **details)
+            status = 'available' if available else 'up_to_date'
+            if not available and any(r['status'] in ('unavailable', 'unsupported') for r in records):
+                status = 'error'
+            await self.publish(device, status, **details)
+            return
+        selected = 'dsp' if message.action == 'firmware_download' else message.action[len('firmware_download_'):]
+        selected = None if selected == 'all' else selected
+        available = [entry for entry in available if selected is None or entry[0]['component'] == selected]
+        if not available:
+            record = next((r for r in records if r['component'] == selected), None)
+            status = 'error' if record and record['status'] in ('unavailable', 'unsupported', 'not_present') else 'up_to_date'
+            await self.publish(device, status, **details)
             return
         await self.publish(device, 'downloading', **details)
-        downloaded = await loop.run_in_executor(None, cloud.download, package)
-        await self.publish(device, 'downloaded', **details, **downloaded)
+        downloads, failures = [], []
+        for record, package, current in available:
+            record['status'] = 'downloading'
+            await self._publish_components(device, records)
+            try:
+                downloaded = await loop.run_in_executor(None, partial(cloud.download, package,
+                    model=record['model'], serial=record['serial'], current_version=current))
+                downloads.append(downloaded)
+                record.update(status='downloaded', download=downloaded)
+            except CloudError as error:
+                failures.append(str(error))
+                record.update(status='error', error_code=str(error))
+            await self._publish_components(device, records)
+        if len(downloads) == 1:
+            details.update(downloads[0])
+        await self.publish(device, 'error' if failures else 'downloaded', **details,
+                           downloads=downloads, errors=failures)

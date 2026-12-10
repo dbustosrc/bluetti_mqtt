@@ -1,5 +1,12 @@
 # Change Log
 
+## 0.16.10
+
+* Query ARM/DSP/internal BMS firmware for AC60 and PACK_BMS firmware for each present, fresh B80 using its own identity and master model.
+* Add firmware status and download actions per component, plus an explicit action to download all available compatible packages. Keep the existing DSP action and MQTT IDs.
+* Match catalog responses by identity and validate unencrypted downloads against the reported component/version family, size and checksum. Encrypted packages remain explicitly unsupported; firmware installation is not provided.
+* Add private diagnostic JSON exports with timestamped register/pack snapshots and the last catalog result, without account settings or session credentials.
+
 ## 0.16.9
 
 * Fix valid account credentials being rejected by the Android-specific sign-in flow: use BLUETTI's official web multipart login at the secondary production gateway.
