@@ -1,4 +1,4 @@
-"""On-demand firmware workflow, isolated from Bluetooth commands and polling."""
+"""Account catalog scheduling and firmware actions, with an injected BLE installer."""
 import asyncio
 from decimal import Decimal
 from datetime import datetime, timezone

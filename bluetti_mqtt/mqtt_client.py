@@ -517,12 +517,13 @@ FIRMWARE_FIELDS = {
     'firmware_download_status': MqttFieldConfig(MqttFieldType.TEXT, False, False, {
         'name': 'Firmware Download Status', 'entity_category': 'diagnostic',
         'device_class': 'enum', 'options': ['idle', 'not_configured', 'checking',
-            'up_to_date', 'available', 'downloading', 'downloaded', 'error'],
+            'up_to_date', 'available', 'downloading', 'downloaded', 'installed', 'error'],
     }),
     **{f'firmware_status_{key}': MqttFieldConfig(MqttFieldType.TEXT, False, False, {
         'name': label + ' Firmware Status', 'entity_category': 'diagnostic',
         'device_class': 'enum', 'options': ['checking', 'no_update_offered', 'available',
-            'downloading', 'downloaded', 'error', 'not_present', 'unavailable', 'unsupported'],
+            'downloading', 'downloaded', 'preparing', 'transferring', 'verifying', 'installed',
+            'error', 'not_present', 'unavailable', 'unsupported'],
     }) for key, label in (('arm', 'ARM'), ('dsp', 'DSP'), ('bms', 'Internal BMS'),
                          ('pack2', 'Battery Pack 2 BMS'), ('pack3', 'Battery Pack 3 BMS'))},
     'diagnostic_report_status': MqttFieldConfig(MqttFieldType.TEXT, False, False, {

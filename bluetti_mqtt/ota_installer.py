@@ -130,8 +130,9 @@ class AC60Installer:
         protocol = int.from_bytes((await self._read(device, 1, 16))[-2:], 'big')
         if not 2000 <= protocol < 2020:
             raise CloudError('unsupported_ota_protocol')
-        settings = device.parse(2000, await self._read(device, 2000, 67))
-        if settings.get('ac_output_on') is not False or settings.get('dc_output_on') is not False:
+        settings = await self._read(device, 2000, 67)
+        # BoolField maps any non-1 word to False; OTA requires explicit zero words.
+        if settings[22:26] != b'\0\0\0\0':
             raise CloudError('ota_turn_off_ac_and_dc_outputs')
         home = device.parse(100, await self._read(device, 100, 50))
         if not 20 <= home.get('total_battery_percent', -1) <= 100:

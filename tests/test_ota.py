@@ -132,6 +132,9 @@ class UpdateTests(IsolatedAsyncioTestCase):
             event = await bus.queue.get()
             self.assertIsInstance(event, FirmwareCommandMessage)
             self.assertEqual(event.action, 'firmware_install_' + key)
+            status = configs[f'homeassistant/sensor/66666666_firmware_status_{key}/config']
+            self.assertTrue({'preparing', 'transferring', 'verifying', 'installed'} <= set(status['options']))
+        self.assertIn('installed', configs['homeassistant/sensor/66666666_firmware_download_status/config']['options'])
         broker.reset_mock()
         state = {'installed_version': '2070.03', 'latest_version': '2070.05', 'in_progress': True,
                  'update_percentage': 40}
@@ -285,6 +288,9 @@ class InstallerTests(IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(CloudError, 'turn_off'):
             await installer._preflight(device, record)
         installer._current.assert_not_awaited()
+        outputs[22:24] = b'\xff\xff'
+        with self.assertRaisesRegex(CloudError, 'turn_off'):
+            await installer._preflight(device, record)
         outputs[22:24] = b'\x00\x00'
         home[4:6] = (19).to_bytes(2, 'big')
         with self.assertRaisesRegex(CloudError, 'below_20'):
