@@ -19,6 +19,8 @@ class DeviceHandler:
         self.last_data_time: Dict[str, float] = {}  # Track last successful data fetch
         self.data_timeout = 300  # 5 minutes timeout for marking device offline
         self.pack_pollers = {}
+        self.firmware_locks = {}
+        self.firmware_busy = set()
 
     async def run(self):
         loop = asyncio.get_running_loop()
@@ -37,6 +39,15 @@ class DeviceHandler:
         await asyncio.gather(*(polling_tasks + pack_polling_tasks + health_check_tasks + [manager_task]))
 
     async def handle_command(self, msg: CommandMessage):
+        if msg.device.address in self.firmware_busy:
+            logging.warning('Ignoring control command while firmware installation owns Bluetooth')
+            return
+        if msg.device.type == 'AC60':
+            async with self.firmware_locks.setdefault(msg.device.address, asyncio.Lock()):
+                return await self._handle_command(msg)
+        return await self._handle_command(msg)
+
+    async def _handle_command(self, msg: CommandMessage):
         device, command = msg.device, msg.command
         if not self.manager.is_ready(device.address):
             return
@@ -97,19 +108,26 @@ class DeviceHandler:
 
             # Send all polling commands
             start_time = time.monotonic()
-            for command in device.polling_commands:
-                await self._poll_with_command(device, command)
-            pack_poller = self.pack_pollers.get(address)
-            if pack_poller is not None:
-                try:
-                    await pack_poller.poll()
-                except (BadConnectionError, BleakError, ModbusError, ParseError) as err:
-                    logging.warning('Battery pack telemetry could not be confirmed for %s: %s', device.type, err)
+            if device.type == 'AC60':
+                async with self.firmware_locks.setdefault(address, asyncio.Lock()):
+                    await self._poll_cycle(device)
+            else:
+                await self._poll_cycle(device)
             elapsed = time.monotonic() - start_time
 
             # Limit polling rate if interval provided
             if self.interval > 0 and self.interval > elapsed:
                 await asyncio.sleep(self.interval - elapsed)
+
+    async def _poll_cycle(self, device):
+        for command in device.polling_commands:
+            await self._poll_with_command(device, command)
+        pack_poller = self.pack_pollers.get(device.address)
+        if pack_poller is not None:
+            try:
+                await pack_poller.poll()
+            except (BadConnectionError, BleakError, ModbusError, ParseError) as err:
+                logging.warning('Battery pack telemetry could not be confirmed for %s: %s', device.type, err)
 
     async def _pack_poll(self, address: str):
         while True:
@@ -186,6 +204,8 @@ class DeviceHandler:
 
                 # Check if we have a device
                 if address not in self.devices:
+                    continue
+                if address in self.firmware_busy:
                     continue
 
                 # Check if connection is stuck (connected but no data for timeout period)

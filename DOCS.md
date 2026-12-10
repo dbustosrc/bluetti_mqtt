@@ -48,7 +48,38 @@ packages and mismatched families receive an explicit status, never an inferred
 compatible result. A failed download does not discard another component's result.
 Firmware files are saved only after size and vendor
 MD5 checks, with a SHA256 manifest. This verifies integrity, not a manufacturer
-signature or physical installation compatibility. There is no firmware installer.
+signature or physical installation compatibility.
+
+## Firmware installation in Home Assistant
+
+With account settings configured, the existing MQTT integration discovers five
+native firmware **Update** entities: ARM, DSP, Internal BMS and the two B80 BMS
+targets. They appear under **Settings → System → Updates**. Availability is checked
+once fresh telemetry arrives after bridge startup, every 24 hours, and with the
+existing **Check Firmware Availability** button. Checks do not download or install
+anything automatically, and no separate notifications or integration are added.
+
+Choose **Install** on the component to update. The bridge checks the offer again,
+downloads and verifies the official file, and rechecks the actual target identity
+and current version over Bluetooth. AC and DC outputs must already be off; station
+and target battery charge must be at least 20%. The bridge never switches outputs
+off or on for you. Keep the station powered throughout the operation. The installer
+does not depend on an ATS, UPS, Energy dashboard or any server setup.
+
+Installation temporarily owns the existing Bluetooth connection. Ordinary reads
+and controls resume afterwards; controls received during installation are ignored,
+not deferred. Progress reserves the final 10% for reconnecting and reading back the
+installed version. A file transmission alone never counts as a successful install.
+The Firmware Status entity reports errors. Private `ota_AC60_<serial>.json` records
+the last installation; a restart never resumes or repeats a firmware write.
+
+This release supports the AC60 V2 protocol (2000–2019) and the compatible,
+unencrypted ARM/DSP/internal BMS/B80 packages validated by the catalog. Encrypted
+packages and bootloader updates remain explicitly unsupported. Other models retain
+their existing telemetry and controls; this does not claim OTA support for them.
+Transport and failure paths are tested with simulated Bluetooth. A physical flash
+must still be validated on the selected component; deploying the bridge does not
+perform that test.
 
 ## Exportable diagnostics
 

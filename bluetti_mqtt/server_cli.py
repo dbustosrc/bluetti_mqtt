@@ -133,8 +133,10 @@ class CommandLineHandler:
         self.background_tasks.add(bluetooth_task)
         bluetooth_task.add_done_callback(self.background_tasks.discard)
         if args.firmware_config:
+            from bluetti_mqtt.ota_installer import AC60Installer
             service = FirmwareService(bus, args.firmware_config, len(addresses),
-                                      freshness_seconds=AC60.telemetry_timeout(args.interval))
+                                      freshness_seconds=AC60.telemetry_timeout(args.interval),
+                                      installer=AC60Installer(handler))
             task = loop.create_task(service.run())
             self.background_tasks.add(task)
             task.add_done_callback(self.background_tasks.discard)

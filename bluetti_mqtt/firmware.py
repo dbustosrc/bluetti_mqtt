@@ -4,19 +4,22 @@ from decimal import Decimal
 from datetime import datetime, timezone
 from functools import partial
 import logging
+import json
 import time
 
-from bluetti_mqtt.bus import ParserMessage
+from bluetti_mqtt.bus import FirmwareCommandMessage, ParserMessage
 from bluetti_mqtt.cloud import BluettiCloud, CloudError, FirmwareConfig, display_version
 from bluetti_mqtt.reports import DiagnosticReport
 
 COMPONENTS = ('arm', 'dsp', 'bms', 'pack2', 'pack3')
 FIRMWARE_ACTIONS = {'firmware_check', 'firmware_download', 'firmware_download_all',
-                    'diagnostics_export', *('firmware_download_' + key for key in COMPONENTS)}
+                    'diagnostics_export', *('firmware_download_' + key for key in COMPONENTS),
+                    *('firmware_install_' + key for key in COMPONENTS)}
 
 
 class FirmwareService:
-    def __init__(self, bus, config_path, address_count, client_factory=BluettiCloud, freshness_seconds=45):
+    def __init__(self, bus, config_path, address_count, client_factory=BluettiCloud, freshness_seconds=45,
+                 installer=None):
         self.bus = bus
         self.config_path = config_path
         self.address_count = address_count
@@ -31,6 +34,8 @@ class FirmwareService:
         self.queue = asyncio.Queue(maxsize=1)
         self._busy = False
         self._initialized = set()
+        self.installer = installer
+        self.last_check = {}
         bus.add_parser_listener(self.observe)
         bus.add_firmware_listener(self.command)
 
@@ -64,6 +69,25 @@ class FirmwareService:
                 configured = False
             await self.publish(message.device, 'idle' if configured else 'not_configured')
             await self.bus.put(ParserMessage(message.device, {'diagnostic_report_status': 'idle'}))
+            # Clear retained progress after a bridge restart. Never replay an install.
+            await self.bus.put(ParserMessage(message.device, {
+                'firmware_update_' + key: {'installed_version': '', 'latest_version': '',
+                                           'in_progress': False, 'update_percentage': None}
+                for key in COMPONENTS}))
+        # Existing telemetry drives the startup/daily catalog check; no extra BLE reads.
+        if now - self.last_check.get(address, -86400) >= 86400 and not self._busy and self.queue.empty():
+            try:
+                settings = FirmwareConfig.load(self.config_path)
+            except CloudError:
+                return
+            if settings.configured:
+                try:
+                    _, records = self._targets(message.device, self._lookup_serial(message.device, settings))
+                except CloudError:
+                    return
+                if not any(r['status'] == 'unavailable' for r in records):
+                    self.last_check[address] = now
+                    self.queue.put_nowait(FirmwareCommandMessage(message.device, 'firmware_check'))
 
     async def command(self, message):
         if message.device.type == 'AC60' and message.action in FIRMWARE_ACTIONS:
@@ -141,6 +165,17 @@ class FirmwareService:
             key = record['component']
             await self.bus.put(ParserMessage(device, {
                 f'firmware_status_{key}': record['status'], f'firmware_details_{key}': record}))
+            known = record.get('installed_version') or ''
+            latest = record.get('available_version') or (known if record['status'] == 'no_update_offered' else '')
+            await self.bus.put(ParserMessage(device, {f'firmware_update_{key}': {
+                'installed_version': known, 'latest_version': latest,
+                'in_progress': record.get('in_progress', False),
+                'update_percentage': record.get('update_percentage'),
+                'title': f"{record['model']} {key.upper()} Firmware",
+                'release_summary': 'Turn off AC and DC outputs before installing. Keep the station powered '
+                                   'with at least 20% battery and Bluetooth connected until the installed '
+                                   'version is verified.',
+            }}))
 
     async def _perform(self, message):
         device = message.device
@@ -155,7 +190,24 @@ class FirmwareService:
             return
         if not settings.configured:
             raise CloudError('not_configured')
+        expected = next((dict(r) for r in self.catalog.get(device.address, [])
+                         if message.action == 'firmware_install_' + r['component']), None)
+        self.last_check[device.address] = time.monotonic()
         requests, records = self._targets(device, serial)
+        journal = settings.directory / f'ota_{device.type}_{device.sn}.json'
+        if journal.is_file() and journal.stat().st_size <= 16384:
+            try:
+                previous = {key: value for key, value in json.loads(journal.read_bytes()).items()
+                            if key in ('component', 'model', 'serial', 'module', 'installed_version',
+                                       'available_version', 'started_at', 'updated_at', 'stage', 'error_code')}
+                if previous.get('stage') in ('transferring', 'verifying'):
+                    previous['stage'] = 'interrupted'
+                for record in records:
+                    if (record['component'] == previous.get('component')
+                            and record.get('serial') == previous.get('serial')):
+                        record['last_installation'] = previous
+            except (ValueError, OSError):
+                pass
         await self.publish(device, 'checking')
         await self._publish_components(device, records)
         cloud = self.client_factory(settings)
@@ -204,7 +256,9 @@ class FirmwareService:
                 status = 'error'
             await self.publish(device, status, **details)
             return
-        selected = 'dsp' if message.action == 'firmware_download' else message.action[len('firmware_download_'):]
+        installing = message.action.startswith('firmware_install_')
+        selected = ('dsp' if message.action == 'firmware_download' else
+                    message.action[len('firmware_install_' if installing else 'firmware_download_'):])
         selected = None if selected == 'all' else selected
         available = [entry for entry in available if selected is None or entry[0]['component'] == selected]
         if not available:
@@ -222,11 +276,27 @@ class FirmwareService:
                     model=record['model'], serial=record['serial'], current_version=current))
                 downloads.append(downloaded)
                 record.update(status='downloaded', download=downloaded)
+                if installing:
+                    if (not self.installer or not expected or
+                            expected.get('serial') != record['serial'] or
+                            expected.get('available_version') != record['available_version']):
+                        raise CloudError('update_offer_changed_check_again')
+                    async def progress(status, percentage=None):
+                        record.update(status=status, in_progress=True, update_percentage=percentage)
+                        await self._publish_components(device, records)
+                    await progress('preparing')
+                    await self.installer(device, record, package, downloaded, settings.directory, progress)
+                    record.update(status='installed', in_progress=False, update_percentage=100,
+                                  installed_version=record['available_version'])
             except CloudError as error:
                 failures.append(str(error))
-                record.update(status='error', error_code=str(error))
+                record.update(status='error', error_code=str(error), in_progress=False, update_percentage=None)
+            except Exception:
+                failures.append('operation_failed')
+                record.update(status='error', error_code='operation_failed', in_progress=False,
+                              update_percentage=None)
             await self._publish_components(device, records)
         if len(downloads) == 1:
             details.update(downloads[0])
-        await self.publish(device, 'error' if failures else 'downloaded', **details,
+        await self.publish(device, 'error' if failures else 'installed' if installing else 'downloaded', **details,
                            downloads=downloads, errors=failures)

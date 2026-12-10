@@ -1,5 +1,6 @@
 import asyncio
 from enum import Enum, auto, unique
+from dataclasses import dataclass
 import logging
 from typing import Union
 from bleak import BleakClient, BleakError
@@ -7,6 +8,11 @@ from bleak.backends.device import BLEDevice
 from bleak.exc import BleakDeviceNotFoundError
 from bluetti_mqtt.core import DeviceCommand
 from .exc import BadConnectionError, ModbusError, ParseError
+
+
+@dataclass
+class ExclusiveOperation:
+    run: object
 
 
 @unique
@@ -37,6 +43,7 @@ class BluetoothClient:
         self.client = BleakClient(address)
         self.command_queue = asyncio.Queue()
         self.notify_future = None
+        self.ota_notifications = None
         self.loop = asyncio.get_running_loop()
 
     @property
@@ -50,6 +57,33 @@ class BluetoothClient:
 
     async def perform_nowait(self, cmd: DeviceCommand):
         await self.command_queue.put((cmd, None))
+
+    async def exclusive(self, operation):
+        future = self.loop.create_future()
+        await self.command_queue.put((ExclusiveOperation(operation), future))
+        return await future
+
+    async def _exclusive(self, operation, future):
+        self.state = ClientState.PERFORMING_COMMAND
+        self.notify_future = None
+        self.ota_notifications = asyncio.Queue()
+        async def write(raw):
+            char = self.client.services.get_characteristic(self.WRITE_UUID)
+            size = min(244, char.max_write_without_response_size)
+            for offset in range(0, len(raw), size):
+                await self.client.write_gatt_char(char, raw[offset:offset + size], response=False)
+        try:
+            result = await operation.run(write, self.ota_notifications)
+            if not future.done():
+                future.set_result(result)
+        except Exception as error:
+            if not future.done():
+                future.set_exception(error)
+        finally:
+            self.ota_notifications = None
+            # Reconnect before resuming Modbus/version verification after MCU restart.
+            self.state = ClientState.DISCONNECTING
+            self.command_queue.task_done()
 
     async def run(self):
         try:
@@ -107,6 +141,9 @@ class BluetoothClient:
 
     async def _perform_command(self):
         cmd, cmd_future = await self.command_queue.get()
+        if isinstance(cmd, ExclusiveOperation):
+            await self._exclusive(cmd, cmd_future)
+            return
         retries = 0
         while retries < 5:
             try:
@@ -125,7 +162,7 @@ class BluetoothClient:
                 res = await asyncio.wait_for(
                     self.notify_future,
                     timeout=self.RESPONSE_TIMEOUT)
-                if cmd_future:
+                if cmd_future and not cmd_future.done():
                     cmd_future.set_result(res)
 
                 # Success!
@@ -140,14 +177,14 @@ class BluetoothClient:
                 self.state = ClientState.COMMAND_ERROR_WAIT
                 retries += 1
             except ModbusError as err:
-                if cmd_future:
+                if cmd_future and not cmd_future.done():
                     cmd_future.set_exception(err)
 
                 # Don't retry
                 self.state = ClientState.READY
                 break
             except (BleakError, EOFError, BadConnectionError) as err:
-                if cmd_future:
+                if cmd_future and not cmd_future.done():
                     cmd_future.set_exception(err)
 
                 self.state = ClientState.DISCONNECTING
@@ -155,7 +192,7 @@ class BluetoothClient:
 
         if retries == 5:
             err = BadConnectionError('too many retries')
-            if cmd_future:
+            if cmd_future and not cmd_future.done():
                 cmd_future.set_exception(err)
             self.state = ClientState.DISCONNECTING
 
@@ -168,6 +205,9 @@ class BluetoothClient:
         self.state = ClientState.NOT_CONNECTED
 
     def _notification_handler(self, _sender: int, data: bytearray):
+        if self.ota_notifications is not None:
+            self.ota_notifications.put_nowait(bytes(data))
+            return
         # Ignore notifications we don't expect
         if not self.notify_future or self.notify_future.done():
             return

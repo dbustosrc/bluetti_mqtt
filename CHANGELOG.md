@@ -1,5 +1,12 @@
 # Change Log
 
+## 0.16.11
+
+* Discover native MQTT firmware Update entities for AC60 ARM/DSP/internal BMS and both B80 packs; check at startup, daily and on demand.
+* Install compatible unencrypted packages through the existing BLE connection with exclusive access, target/version/integrity checks, explicit acknowledgements, bounded NAK retries and fresh installed-version verification.
+* Reject retained install commands, active outputs and insufficient charge; preserve interrupted-session diagnostics without automatically repeating a flash. No extra HA integration, notifications or rack dependencies.
+* Preserve inherited model telemetry and controls. Physical component flashing remains unvalidated until a user initiates an installation.
+
 ## 0.16.10
 
 * Query ARM/DSP/internal BMS firmware for AC60 and PACK_BMS firmware for each present, fresh B80 using its own identity and master model.

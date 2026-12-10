@@ -885,6 +885,18 @@ class MQTTClient:
                 )
 
         if self.firmware_enabled and device.type == 'AC60':
+            for key, label in (('arm', 'ARM Firmware'), ('dsp', 'DSP Firmware'),
+                               ('bms', 'Internal BMS Firmware'), ('pack2', 'Battery Pack 2 BMS Firmware'),
+                               ('pack3', 'Battery Pack 3 BMS Firmware')):
+                name = 'firmware_update_' + key
+                config = json.loads(payload(name, 'update', MqttFieldConfig(
+                    MqttFieldType.TEXT, False, False, {'name': label, 'entity_category': 'config'})))
+                config.update(device_class='firmware',
+                    command_topic=f'bluetti/command/{device.type}-{device.sn}/firmware_install_{key}',
+                    payload_install='INSTALL')
+                config['availability'] = [config['availability'][0]]
+                await client.publish(f'homeassistant/update/{device.sn}_{name}/config',
+                    payload=json.dumps(config, separators=(',', ':')).encode(), retain=True)
             for name, label in (('firmware_check', 'Check Firmware Availability'),
                                 ('firmware_download', 'Download DSP Firmware'),
                                 ('firmware_download_arm', 'Download ARM Firmware'),
@@ -918,7 +930,8 @@ class MQTTClient:
             return
 
         if self.firmware_enabled and device.type == 'AC60' and m[3] in FIRMWARE_ACTIONS:
-            if not mqtt_message.retain and mqtt_message.payload == b'PRESS':
+            expected = b'INSTALL' if m[3].startswith('firmware_install_') else b'PRESS'
+            if not mqtt_message.retain and mqtt_message.payload == expected:
                 await self.bus.put(FirmwareCommandMessage(device, m[3]))
             return
 
@@ -979,6 +992,7 @@ class MQTTClient:
 
         if self.firmware_enabled and msg.device.type == 'AC60':
             for key in ('firmware_details', 'diagnostic_report_details',
+                        *('firmware_update_' + component for component in COMPONENTS),
                         *('firmware_details_' + component for component in COMPONENTS)):
                 if key in msg.parsed:
                     await client.publish(topic_prefix + key,
