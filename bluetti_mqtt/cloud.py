@@ -16,7 +16,10 @@ import uuid
 from bluetti_mqtt.reports import private_write
 
 APP_KEY = '1783AF460D4D0615365940C9D3A'
-GATEWAY_CREDENTIAL = 'osUZ8ygqt1s/awsURLTwupGKN/CH8sRRODw/lZLlrv49jdBtu7UuRqxUkYHH6jWswlLPybPJ2WShH/r928K10amSgY0pWE2+eeijxYovV9DIcRgwZhBbSQ=='
+GATEWAY_CREDENTIAL = (
+    'osUZ8ygqt1s/awsURLTwupGKN/CH8sRRODw/lZLlrv49jdBtu7UuRqxUkYHH6jWswlLPyb'
+    'PJ2WShH/r928K10amSgY0pWE2+eeijxYovV9DIcRgwZhBbSQ=='
+)
 BASE = 'https://gw.bluettipower.com'
 LOGIN = 'https://gwpry.bluettipower.com/accessToken'
 LOOKUP = '/api/blusmartprod/device/firmware/v3/latest/firmwareVerList/batch'
@@ -37,7 +40,7 @@ def login_form(username, password):
     boundary = '----BluettiLogin' + uuid.uuid4().hex
     if '@' in username:
         username = username.translate(str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-                                                   'abcdefghijklmnopqrstuvwxyz'))
+                                                    'abcdefghijklmnopqrstuvwxyz'))
     if '\r' in username or '\n' in username:
         raise CloudError('invalid_username')
     fields = {'username': username,

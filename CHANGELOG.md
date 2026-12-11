@@ -1,5 +1,13 @@
 # Change Log
 
+## 0.16.14
+
+* Wait for acknowledged GATT writes before sending the next OTA fragment, while preserving ordinary polling and control behavior.
+* Parse variable-length Modbus read replies with CRC validation so embedded data bytes cannot be mistaken for OTA acknowledgements.
+* Save private per-attempt OTA reply traces and record transfer and installed-version verification errors separately.
+* Keep Home Assistant progress aligned with the actual installation stage and acknowledged packet progress.
+* Expose the firmware storage directory in the Home Assistant app configuration alongside the account credentials and original-serial setting.
+
 ## 0.16.13
 
 * Correct the AC60 parser name for register 1510 to `inverter_phase_power`, retaining the old key as a deprecated compatibility alias. Preserve MQTT identities, battery calculations, polling and other models.
@@ -15,7 +23,7 @@
 * Discover native MQTT firmware Update entities for AC60 ARM/DSP/internal BMS and both B80 packs; check at startup, daily and on demand.
 * Install compatible unencrypted packages through the existing BLE connection with exclusive access, target/version/integrity checks, explicit acknowledgements, bounded NAK retries and fresh installed-version verification.
 * Reject retained install commands, active outputs and insufficient charge; preserve interrupted-session diagnostics without automatically repeating a flash. No extra HA integration, notifications or rack dependencies.
-* Preserve inherited model telemetry and controls. Physical component flashing remains unvalidated until a user initiates an installation.
+* Preserve inherited model telemetry and controls.
 
 ## 0.16.10
 

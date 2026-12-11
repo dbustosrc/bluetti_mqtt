@@ -126,6 +126,22 @@ class CloudTests(TestCase):
             with patch.dict('os.environ', {'BLUETTI_FIRMWARE_ORIGINAL_SERIAL': ''}):
                 self.assertEqual(FirmwareConfig.load(path).original_serial, '')
 
+    def test_home_assistant_options_file_supplies_all_firmware_settings_without_environment(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict('os.environ', {}, clear=True):
+            path = Path(folder) / 'options.json'
+            values = {'bluetti_username': 'test@example.invalid', 'bluetti_password': 'fixture with spaces',
+                      'bluetti_country': 'EC', 'firmware_original_serial': 'AC601234567890',
+                      'firmware_download_directory': str(Path(folder).resolve() / 'firmware'),
+                      'mqtt_host': 'broker', 'poll_sec': 15}
+            path.write_text(json.dumps(values))
+            settings = FirmwareConfig.load(path)
+            self.assertTrue(settings.configured)
+            self.assertEqual(settings.username, values['bluetti_username'])
+            self.assertEqual(settings.password, values['bluetti_password'])
+            self.assertEqual(settings.country, 'EC')
+            self.assertEqual(settings.original_serial, values['firmware_original_serial'])
+            self.assertEqual(settings.directory, Path(values['firmware_download_directory']))
+
 
 class FirmwareServiceTests(IsolatedAsyncioTestCase):
     async def test_buttons_route_only_to_firmware_bus_and_retain_is_ignored(self):

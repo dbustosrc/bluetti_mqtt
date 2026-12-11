@@ -1,5 +1,5 @@
 name: Bluetti to MQTT
-version: "0.16.13"
+version: "0.16.14"
 slug: bluetti_ac60_mqtt
 description: Bluetooth to MQTT bridge for Bluetti power stations.
 url: https://github.com/dbustosrc/bluetti_mqtt
@@ -25,6 +25,7 @@ options:
   bluetti_password: ""
   bluetti_country: ""
   firmware_original_serial: ""
+  firmware_download_directory: /data/firmware
 schema:
   mqtt_username: str?
   mqtt_password: password?
@@ -39,3 +40,4 @@ schema:
   bluetti_password: password?
   bluetti_country: "match(^$|^[A-Za-z]{2}$)"
   firmware_original_serial: "match(^$|^AC60[0-9]{8,20}$)"
+  firmware_download_directory: "match(^/.+)"

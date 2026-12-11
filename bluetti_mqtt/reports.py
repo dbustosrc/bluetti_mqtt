@@ -59,16 +59,16 @@ class DiagnosticReport:
     def export(self, device, directory, lookup_serial, catalog):
         at = utc_now()
         report = {'schema_version': 1, 'created_at': at,
-            'bridge_version': version('bluetti_mqtt'),
-            'station': {'model': device.type, 'reported_serial': device.type + str(device.sn),
-                        'firmware_lookup_serial': lookup_serial},
-            'samples': list(self.samples.get(device.address, {}).values()),
-            'firmware_catalog': catalog,
-            'limitations': ['Samples are sequential, not simultaneous.',
-                'SOH and power magnitude are firmware estimates or derived values.',
-                'Individual cell/NTC readings and native energy counters are not validated.',
-                'Raw diagnostic codes are not a complete interpreted fault report.',
-                'Downloaded firmware is not proof of installation compatibility.']}
+                  'bridge_version': version('bluetti_mqtt'),
+                  'station': {'model': device.type, 'reported_serial': device.type + str(device.sn),
+                              'firmware_lookup_serial': lookup_serial},
+                  'samples': list(self.samples.get(device.address, {}).values()),
+                  'firmware_catalog': catalog,
+                  'limitations': ['Samples are sequential, not simultaneous.',
+                                  'SOH and power magnitude are firmware estimates or derived values.',
+                                  'Individual cell/NTC readings and native energy counters are not validated.',
+                                  'Raw diagnostic codes are not a complete interpreted fault report.',
+                                  'Downloaded firmware is not proof of installation compatibility.']}
         raw = json.dumps(report, indent=2, allow_nan=False).encode('utf-8')
         filename = f'{device.type}_{device.sn}_diagnostics_{time.time_ns()}.json'
         private_write(Path(directory) / 'diagnostics' / filename, raw)

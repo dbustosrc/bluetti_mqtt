@@ -32,6 +32,9 @@ run_app() (
     }
     bashio::exit.nok() { printf '%s\n' "$1"; exit 1; }
     exec() {
+        if [[ "${2:-}" != --scan ]]; then
+            [[ "${BLUETTI_FIRMWARE_CONFIG:-}" == /data/options.json ]]
+        fi
         printf '<%s>' "$@"
         printf '\n%s\n' "${BLUETTI_MQTT_PASSWORD:-}"
         exit 0

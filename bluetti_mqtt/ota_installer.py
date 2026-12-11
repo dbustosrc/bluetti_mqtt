@@ -28,8 +28,10 @@ class AC60Installer:
             raise CloudError('ota_busy')
         self.handler.firmware_busy.add(address)
         journal = Path(folder) / f'ota_{device.type}_{device.sn}.json'
-        session = {k: record[k] for k in ('component', 'model', 'serial', 'module', 'installed_version', 'available_version')}
+        session = {k: record[k] for k in ('component', 'model', 'serial', 'module',
+                                          'installed_version', 'available_version')}
         session['started_at'] = time.time()
+
         def stage(value):
             session.update(stage=value, updated_at=time.time())
             private_write(journal, json.dumps(session, indent=2).encode())
@@ -41,13 +43,16 @@ class AC60Installer:
                 start = start_command(record['module'], int(package['version']), len(raw), slot)
                 client = self.handler.manager.clients[address]
                 trace = OtaTrace()
-                trace_path = Path(folder) / f'ota_trace_{device.type}_{device.sn}_{record["component"]}_{time.time_ns()}.json'
+                trace_path = Path(folder) / (
+                    f'ota_trace_{device.type}_{device.sn}_{record["component"]}_{time.time_ns()}.json')
                 session['trace_file'] = trace_path.name
                 last_percentage = 0
+
                 async def transfer_progress(state, percentage):
                     nonlocal last_percentage
                     last_percentage = percentage
                     await progress(state, percentage)
+
                 async def transfer(write, notifications):
                     stage('transferring')
                     await transfer_progress('transferring', 0)
@@ -59,7 +64,8 @@ class AC60Installer:
                 except Exception as error:
                     # The final reply may be lost to an MCU reboot. Verify, never reflash.
                     transfer_error = error
-                    session['transfer_error_code'] = str(error) if isinstance(error, CloudError) else 'ota_transport_failed'
+                    session['transfer_error_code'] = str(error) if isinstance(
+                        error, CloudError) else 'ota_transport_failed'
                     session['transfer_error_type'] = type(error).__name__
                     trace('transfer_error', code=session['transfer_error_code'], type=type(error).__name__)
                 finally:

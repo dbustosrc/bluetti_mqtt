@@ -109,7 +109,8 @@ class FirmwareService:
             except CloudError as error:
                 logging.warning('Firmware action: %s', error)
                 if message.action == 'diagnostics_export':
-                    await self.bus.put(ParserMessage(message.device, {'diagnostic_report_status': 'error',
+                    await self.bus.put(ParserMessage(message.device, {
+                        'diagnostic_report_status': 'error',
                         'diagnostic_report_details': {'error_code': str(error)}}))
                 else:
                     await self.publish(message.device, 'not_configured' if str(error) == 'not_configured'
@@ -118,7 +119,8 @@ class FirmwareService:
                 # Network libraries may put secrets in exception strings; never echo them.
                 logging.warning('Firmware action failed')
                 if message.action == 'diagnostics_export':
-                    await self.bus.put(ParserMessage(message.device, {'diagnostic_report_status': 'error',
+                    await self.bus.put(ParserMessage(message.device, {
+                        'diagnostic_report_status': 'error',
                         'diagnostic_report_details': {'error_code': 'operation_failed'}}))
                 else:
                     await self.publish(message.device, 'error', error_code='operation_failed')
@@ -183,10 +185,11 @@ class FirmwareService:
         serial = self._lookup_serial(device, settings)
         loop = asyncio.get_running_loop()
         if message.action == 'diagnostics_export':
-            exported = await loop.run_in_executor(None, self.reports.export, device,
+            exported = await loop.run_in_executor(
+                None, self.reports.export, device,
                 settings.directory, serial, list(self.catalog.get(device.address, [])))
             await self.bus.put(ParserMessage(device, {'diagnostic_report_status': 'exported',
-                'diagnostic_report_details': exported}))
+                                                      'diagnostic_report_details': exported}))
             return
         if not settings.configured:
             raise CloudError('not_configured')
@@ -247,9 +250,10 @@ class FirmwareService:
             record['checked_at'] = checked
         await self._publish_components(device, records)
         details = {'checked_at': checked,
-            'available_version': next(r.get('available_version') for r in records if r['component'] == 'dsp'),
-            'targets': records, 'offered_components': sorted({p.get('firmwareType')
-                for group in packages.values() for p in group if type(p.get('firmwareType')) is int})}
+                   'available_version': next(r.get('available_version') for r in records if r['component'] == 'dsp'),
+                   'targets': records, 'offered_components': sorted({
+                       p.get('firmwareType') for group in packages.values() for p in group
+                       if type(p.get('firmwareType')) is int})}
         if message.action == 'firmware_check':
             status = 'available' if available else 'up_to_date'
             if not available and any(r['status'] in ('unavailable', 'unsupported') for r in records):
@@ -263,7 +267,8 @@ class FirmwareService:
         available = [entry for entry in available if selected is None or entry[0]['component'] == selected]
         if not available:
             record = next((r for r in records if r['component'] == selected), None)
-            status = 'error' if record and record['status'] in ('unavailable', 'unsupported', 'not_present') else 'up_to_date'
+            status = 'error' if record and record['status'] in (
+                'unavailable', 'unsupported', 'not_present') else 'up_to_date'
             await self.publish(device, status, **details)
             return
         await self.publish(device, 'downloading', **details)
@@ -272,8 +277,9 @@ class FirmwareService:
             record['status'] = 'downloading'
             await self._publish_components(device, records)
             try:
-                downloaded = await loop.run_in_executor(None, partial(cloud.download, package,
-                    model=record['model'], serial=record['serial'], current_version=current))
+                downloaded = await loop.run_in_executor(None, partial(
+                    cloud.download, package, model=record['model'], serial=record['serial'],
+                    current_version=current))
                 downloads.append(downloaded)
                 record.update(status='downloaded', download=downloaded)
                 if installing:
@@ -281,6 +287,7 @@ class FirmwareService:
                             expected.get('serial') != record['serial'] or
                             expected.get('available_version') != record['available_version']):
                         raise CloudError('update_offer_changed_check_again')
+
                     async def progress(status, percentage=None):
                         record.update(status=status, in_progress=True, update_percentage=percentage)
                         await self._publish_components(device, records)

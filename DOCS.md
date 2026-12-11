@@ -13,6 +13,13 @@ codes are not translated into unverified fault descriptions.
 
 ## Account-authenticated firmware downloads
 
+Home Assistant app users can set `bluetti_username`, `bluetti_password`,
+`bluetti_country`, `firmware_original_serial` and `firmware_download_directory`
+in the app's **Configuration** tab. The password field is masked. The app reads
+these saved options directly from `/data/options.json`; separate environment
+variables are not required. Firmware storage defaults to persistent
+`/data/firmware`, including download manifests and private OTA traces.
+
 Optional settings **BLUETTI username or email** and **BLUETTI account password**
 configure account sign-in. Email addresses are accepted in the username field.
 Authentication follows BLUETTI's official web sign-in flow, using uppercase SHA256

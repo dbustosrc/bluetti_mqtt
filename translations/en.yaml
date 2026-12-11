@@ -1,7 +1,7 @@
 configuration:
   bluetti_username:
     name: BLUETTI username or email
-    description: Optional account used only for on-demand firmware checks and downloads.
+    description: Optional account used for firmware availability checks and downloads. Installation is requested separately through the firmware Update entities.
   bluetti_password:
     name: BLUETTI account password
     description: Optional account password. A session token is generated in memory; credentials are never published to MQTT.
@@ -11,6 +11,9 @@ configuration:
   firmware_original_serial:
     name: Original AC60 serial number
     description: Optional original full serial for firmware lookup when the reported serial is incorrect. Requires exactly one configured station; does not change its Bluetooth identity.
+  firmware_download_directory:
+    name: Firmware storage directory
+    description: Absolute path for downloaded firmware, manifests and private OTA traces. The default /data/firmware is stored persistently by Home Assistant.
   mqtt_username:
     name: MQTT username
     description: Username for the MQTT broker when you set the host manually.

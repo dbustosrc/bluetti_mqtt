@@ -70,6 +70,7 @@ class BluetoothClient:
         self.notify_future = None
         self.ota_notifications = asyncio.Queue()
         self.ota_trace = operation.trace
+
         async def write(raw):
             char = self.client.services.get_characteristic(self.WRITE_UUID)
             if char is None or 'write' not in char.properties:
