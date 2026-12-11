@@ -17,7 +17,7 @@ from bluetti_mqtt.core.utils import modbus_crc
 from bluetti_mqtt.device_handler import DeviceHandler
 from bluetti_mqtt.firmware import FirmwareService
 from bluetti_mqtt.mqtt_client import MQTTClient
-from bluetti_mqtt.ota import OtaTransfer, data_packet, start_command
+from bluetti_mqtt.ota import OtaTrace, OtaTransfer, data_packet, start_command
 from bluetti_mqtt.ota_installer import AC60Installer
 from bluetti_mqtt.pack_polling import AC60PackPolling
 from test_firmware import package
@@ -86,7 +86,7 @@ class TransferTests(IsolatedAsyncioTestCase):
             self.assertNotIn(b'\x04', sent)
 
     async def test_bluetooth_operation_owns_queue_and_restores_legacy_notifications(self):
-        char = SimpleNamespace(max_write_without_response_size=20)
+        char = SimpleNamespace(max_write_without_response_size=20, properties=['write'])
         backend = Mock(write_gatt_char=AsyncMock())
         backend.services.get_characteristic.return_value = char
         with patch('bluetti_mqtt.bluetooth.client.BleakClient', return_value=backend):
@@ -97,16 +97,123 @@ class TransferTests(IsolatedAsyncioTestCase):
             client._notification_handler(0, b'C')
             self.assertEqual(await queue.get(), b'C')
             return 'done'
-        request = asyncio.create_task(client.exclusive(operation))
+        trace = OtaTrace()
+        request = asyncio.create_task(client.exclusive(operation, trace=trace))
         await asyncio.sleep(0)
         ordinary = ReadHoldingRegisters(100, 1)
         await client.perform_nowait(ordinary)
         await client._perform_command()
         self.assertEqual(await request, 'done')
         self.assertEqual([len(a.args[1]) for a in backend.write_gatt_char.await_args_list], [20, 20, 7])
+        self.assertTrue(all(a.kwargs['response'] for a in backend.write_gatt_char.await_args_list))
+        self.assertEqual([e['event'] for e in trace.events], ['gatt_write', 'gatt_ack'] * 3 + ['rx'])
+        self.assertEqual(trace.events[-1]['hex'], '43')
         self.assertIs((await client.command_queue.get())[0], ordinary)
         self.assertIsNone(client.ota_notifications)
+        self.assertIsNone(client.ota_trace)
         self.assertEqual(client.state, ClientState.DISCONNECTING)
+
+    async def test_fragmented_variable_length_read_does_not_supply_an_embedded_ack(self):
+        queue, sent = asyncio.Queue(), []
+        start = start_command(2, 207005, 4)
+        # Both ACK and C occur inside a late, valid Modbus read response.
+        late = read_reply(b'\x06\x43' * 10)
+        trace = OtaTrace()
+        async def write(raw):
+            sent.append(raw)
+            if raw == start:
+                for part in (late[:2], late[2:7], late[7:] + b'C'):
+                    queue.put_nowait(part)
+            else:
+                queue.put_nowait(b'\x18' if raw == b'\x04' else b'\x06')
+        await OtaTransfer(write, queue, AsyncMock(), sleep=AsyncMock(), trace=trace).send(start, b'test')
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(next(e['hex'] for e in trace.events if e['event'] == 'prior_read'), late.hex())
+
+    async def test_bad_crc_foreign_echo_and_unexpected_bytes_are_saved_and_rejected(self):
+        start = start_command(2, 207005, 4)
+        foreign = bytes.fromhex('011002bd0006')
+        foreign += modbus_crc(foreign).to_bytes(2, 'little')
+        for reply in (read_reply(b'\x00\x06')[:-1] + b'\xff', foreign, b'AT+NAME?\r'):
+            with self.subTest(reply=reply.hex()):
+                queue, trace, sent = asyncio.Queue(), OtaTrace(), []
+                async def write(raw):
+                    sent.append(raw)
+                    queue.put_nowait(reply)
+                with self.assertRaisesRegex(CloudError, 'unexpected_ota_reply'):
+                    await OtaTransfer(write, queue, AsyncMock(), trace=trace).send(start, b'test')
+                self.assertEqual(sent, [start])
+                self.assertTrue(any(e['event'] == 'invalid_frame' for e in trace.events))
+
+    async def test_partial_reply_timeout_preserves_bytes_without_retrying_start(self):
+        queue, trace, sent = asyncio.Queue(), OtaTrace(), []
+        async def write(raw):
+            sent.append(raw)
+            queue.put_nowait(b'\x01\x03\x04\x06')
+        with self.assertRaisesRegex(CloudError, 'ota_reply_timeout'):
+            await OtaTransfer(write, queue, AsyncMock(), timeout=.01, trace=trace).send(
+                start_command(2, 207005, 4), b'test')
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(trace.events[-1]['buffered_hex'], '01030406')
+
+    async def test_gatt_fragments_wait_for_confirmation_before_next_write(self):
+        gate, entered = asyncio.Event(), asyncio.Event()
+        char = SimpleNamespace(max_write_without_response_size=20, properties=['write'])
+        calls = []
+        async def write_gatt(char, raw, response):
+            self.assertTrue(response)
+            calls.append(raw)
+            if len(calls) == 1:
+                entered.set()
+                await gate.wait()
+        backend = Mock(write_gatt_char=write_gatt)
+        backend.services.get_characteristic.return_value = char
+        with patch('bluetti_mqtt.bluetooth.client.BleakClient', return_value=backend):
+            client = BluetoothClient('test')
+        client.state = ClientState.READY
+        async def operation(write, queue):
+            await write(b'x' * 47)
+        request = asyncio.create_task(client.exclusive(operation))
+        await asyncio.sleep(0)
+        worker = asyncio.create_task(client._perform_command())
+        await entered.wait()
+        self.assertEqual(len(calls), 1)
+        gate.set()
+        await worker
+        await request
+        self.assertEqual(list(map(len, calls)), [20, 20, 7])
+
+    async def test_gatt_failure_records_unacknowledged_fragment_and_restores_queue(self):
+        from bleak import BleakError
+        char = SimpleNamespace(max_write_without_response_size=20, properties=['write'])
+        backend = Mock(write_gatt_char=AsyncMock(side_effect=BleakError('fixture')))
+        backend.services.get_characteristic.return_value = char
+        with patch('bluetti_mqtt.bluetooth.client.BleakClient', return_value=backend):
+            client = BluetoothClient('test')
+        client.state = ClientState.READY
+        trace = OtaTrace()
+        async def operation(write, queue):
+            client._notification_handler(0, b'\x01\x90\x02')
+            client._notification_handler(0, b'\xcd\xc1')
+            await write(b'x' * 47)
+        request = asyncio.create_task(client.exclusive(operation, trace=trace))
+        await asyncio.sleep(0)
+        await client._perform_command()
+        with self.assertRaises(BleakError):
+            await request
+        self.assertEqual([e['hex'] for e in trace.events if e['event'] == 'rx'], ['019002', 'cdc1'])
+        self.assertEqual(trace.events[-1]['event'], 'gatt_write')
+        self.assertIsNone(client.ota_trace)
+        self.assertEqual(client.state, ClientState.DISCONNECTING)
+
+
+class TraceTests(TestCase):
+    def test_bounded_trace_reports_dropped_events(self):
+        trace = OtaTrace(limit=2)
+        for value in ('43', '06', '18'):
+            trace('rx', hex=value)
+        self.assertEqual(trace.snapshot()['dropped_events'], 1)
+        self.assertEqual([e['hex'] for e in trace.snapshot()['events']], ['06', '18'])
 
 
 class UpdateTests(IsolatedAsyncioTestCase):
@@ -231,7 +338,7 @@ class InstallerTests(IsolatedAsyncioTestCase):
                         response = read_reply(bytes(body))
                     future.set_result(response)
                     return future
-                async def exclusive(operation):
+                async def exclusive(operation, trace=None):
                     nonlocal version
                     queue = asyncio.Queue()
                     async def write(raw):
@@ -267,6 +374,12 @@ class InstallerTests(IsolatedAsyncioTestCase):
                 self.assertEqual(selected, 0)
                 self.assertTrue(json.loads(Path(folder, 'fixture.json').read_text())['installation_validated'])
                 self.assertEqual(json.loads(Path(folder, 'ota_AC60_123.json').read_text())['stage'], 'installed')
+                journal = json.loads(Path(folder, 'ota_AC60_123.json').read_text())
+                trace = json.loads(Path(folder, journal['trace_file']).read_text())
+                self.assertEqual(trace['component'], key)
+                self.assertEqual(trace['start_hex'], wire[0].hex())
+                self.assertTrue(any(e['event'] == 'reply' for e in trace['events']))
+                self.assertEqual(journal['last_acknowledged_percentage'], 90)
 
     async def exchange(self, perform, command):
         return await (await perform('test', command))
@@ -329,6 +442,36 @@ class InstallerTests(IsolatedAsyncioTestCase):
             installer._current.side_effect = None
             installer._current.return_value = '2070.05'
             await installer._verify(device, {'available_version': '2070.05'})
+
+    async def test_failed_transfer_keeps_exact_trace_and_both_error_causes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            device, handler, installer = self.fixture()
+            record = {'component': 'pack3', 'module': 7, 'model': 'B80', 'serial': 'B80123',
+                      'installed_version': '1031.05', 'available_version': '1031.06'}
+            installer._file = Mock(return_value=b'fixture')
+            installer._preflight = AsyncMock()
+            installer._verify = AsyncMock(side_effect=CloudError('ota_installed_version_not_confirmed'))
+            async def exclusive(operation, trace=None):
+                queue = asyncio.Queue()
+                async def write(raw):
+                    trace('rx', hex='019002')
+                    queue.put_nowait(b'\x01\x90\x02')
+                    trace('rx', hex='cdc1')
+                    # Complete a Modbus exception across notification boundaries.
+                    queue.put_nowait(b'\xcd\xc1')
+                await operation(write, queue)
+            handler.manager.clients['test'] = SimpleNamespace(exclusive=exclusive)
+            progress = AsyncMock()
+            with self.assertRaisesRegex(CloudError, 'ota_device_rejected'):
+                await installer(device, record, {'version': '103106'}, {}, Path(folder), progress)
+            journal = json.loads(Path(folder, 'ota_AC60_66666666.json').read_text())
+            self.assertEqual(journal['stage'], 'failed')
+            self.assertEqual(journal['transfer_error_code'], 'ota_device_rejected')
+            self.assertEqual(journal['verification_error_code'], 'ota_installed_version_not_confirmed')
+            trace = json.loads(Path(folder, journal['trace_file']).read_text())
+            self.assertEqual([e['hex'] for e in trace['events'] if e['event'] == 'rx'], ['019002', 'cdc1'])
+            self.assertIn((('verifying', 0),), [(a.args,) for a in progress.await_args_list])
+            self.assertFalse(handler.firmware_busy)
 
     async def test_control_commands_do_not_wait_on_busy_ota_or_reach_device(self):
         handler = DeviceHandler(['test'], 15, EventBus())

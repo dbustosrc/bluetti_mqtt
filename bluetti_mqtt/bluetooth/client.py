@@ -13,6 +13,7 @@ from .exc import BadConnectionError, ModbusError, ParseError
 @dataclass
 class ExclusiveOperation:
     run: object
+    trace: object = None
 
 
 @unique
@@ -44,6 +45,7 @@ class BluetoothClient:
         self.command_queue = asyncio.Queue()
         self.notify_future = None
         self.ota_notifications = None
+        self.ota_trace = None
         self.loop = asyncio.get_running_loop()
 
     @property
@@ -58,20 +60,30 @@ class BluetoothClient:
     async def perform_nowait(self, cmd: DeviceCommand):
         await self.command_queue.put((cmd, None))
 
-    async def exclusive(self, operation):
+    async def exclusive(self, operation, trace=None):
         future = self.loop.create_future()
-        await self.command_queue.put((ExclusiveOperation(operation), future))
+        await self.command_queue.put((ExclusiveOperation(operation, trace), future))
         return await future
 
     async def _exclusive(self, operation, future):
         self.state = ClientState.PERFORMING_COMMAND
         self.notify_future = None
         self.ota_notifications = asyncio.Queue()
+        self.ota_trace = operation.trace
         async def write(raw):
             char = self.client.services.get_characteristic(self.WRITE_UUID)
+            if char is None or 'write' not in char.properties:
+                raise BleakError('OTA requires acknowledged GATT writes')
+            # Keep fragments within the negotiated ATT payload, including BlueZ's
+            # conservative 20-byte fallback. Never queue the whole file unchecked.
             size = min(244, char.max_write_without_response_size)
             for offset in range(0, len(raw), size):
-                await self.client.write_gatt_char(char, raw[offset:offset + size], response=False)
+                chunk = raw[offset:offset + size]
+                if self.ota_trace:
+                    self.ota_trace('gatt_write', offset=offset, bytes=len(chunk), response=True)
+                await self.client.write_gatt_char(char, chunk, response=True)
+                if self.ota_trace:
+                    self.ota_trace('gatt_ack', offset=offset, bytes=len(chunk))
         try:
             result = await operation.run(write, self.ota_notifications)
             if not future.done():
@@ -81,6 +93,7 @@ class BluetoothClient:
                 future.set_exception(error)
         finally:
             self.ota_notifications = None
+            self.ota_trace = None
             # Reconnect before resuming Modbus/version verification after MCU restart.
             self.state = ClientState.DISCONNECTING
             self.command_queue.task_done()
@@ -206,6 +219,8 @@ class BluetoothClient:
 
     def _notification_handler(self, _sender: int, data: bytearray):
         if self.ota_notifications is not None:
+            if self.ota_trace:
+                self.ota_trace('rx', hex=bytes(data).hex())
             self.ota_notifications.put_nowait(bytes(data))
             return
         # Ignore notifications we don't expect

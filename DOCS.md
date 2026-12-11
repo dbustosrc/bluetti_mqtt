@@ -73,6 +73,25 @@ installed version. A file transmission alone never counts as a successful instal
 The Firmware Status entity reports errors. Private `ota_AC60_<serial>.json` records
 the last installation; a restart never resumes or repeats a firmware write.
 
+OTA fragments use acknowledged GATT writes, waiting for each write response
+before sending the next fragment. This transport acknowledgement is separate
+from the firmware packet ACK. Modbus read replies are length- and CRC-checked;
+a delayed read at the initial handshake is not mistaken for a packet ACK.
+Each attempt that reaches the transport also saves a private
+`ota_trace_<model>_<serial>_<component>_<timestamp>.json` alongside the journal.
+It records exact received notification bytes and boundaries, parsed replies,
+GATT write acknowledgements, packet numbers and partial data at a timeout.
+The bounded trace reports any dropped events. It contains neither credentials
+nor outgoing firmware contents, is not published to MQTT, and is referenced by
+`trace_file` in the journal. Transfer and version-verification failures are
+recorded separately. No start or timed-out packet is automatically replayed.
+
+The [Voltkeeper firmware reference](https://mikemccllstr.github.io/voltkeeper/protocol/firmware-updates.html)
+corroborates the V2 register-700 handshake and packet responses. Its shorthand
+"little-endian" version field must be read with care: Android 3.2.1's
+`ProtocolParse.S` places the low 16-bit word first, each word big-endian.
+The bridge retains that exact app encoding rather than reversing all four bytes.
+
 This release supports the AC60 V2 protocol (2000–2019) and the compatible,
 unencrypted ARM/DSP/internal BMS/B80 packages validated by the catalog. Encrypted
 packages and bootloader updates remain explicitly unsupported. Other models retain

@@ -11,7 +11,7 @@ from bluetti_mqtt.bluetooth import BadConnectionError, ModbusError, ParseError
 from bleak import BleakError
 from bluetti_mqtt.cloud import CloudError
 from bluetti_mqtt.core import ReadHoldingRegisters
-from bluetti_mqtt.ota import OtaTransfer, start_command
+from bluetti_mqtt.ota import OtaTrace, OtaTransfer, start_command
 from bluetti_mqtt.reports import private_write
 
 
@@ -40,21 +40,44 @@ class AC60Installer:
                 slot = int(record['component'][-1]) - 1 if record['component'].startswith('pack') else 0
                 start = start_command(record['module'], int(package['version']), len(raw), slot)
                 client = self.handler.manager.clients[address]
+                trace = OtaTrace()
+                trace_path = Path(folder) / f'ota_trace_{device.type}_{device.sn}_{record["component"]}_{time.time_ns()}.json'
+                session['trace_file'] = trace_path.name
+                last_percentage = 0
+                async def transfer_progress(state, percentage):
+                    nonlocal last_percentage
+                    last_percentage = percentage
+                    await progress(state, percentage)
                 async def transfer(write, notifications):
                     stage('transferring')
-                    await asyncio.wait_for(OtaTransfer(write, notifications, progress).send(start, raw), 600)
+                    await transfer_progress('transferring', 0)
+                    await asyncio.wait_for(OtaTransfer(write, notifications, transfer_progress,
+                                                       trace=trace).send(start, raw), 600)
                 transfer_error = None
                 try:
-                    await client.exclusive(transfer)
+                    await client.exclusive(transfer, trace=trace)
                 except Exception as error:
                     # The final reply may be lost to an MCU reboot. Verify, never reflash.
                     transfer_error = error
+                    session['transfer_error_code'] = str(error) if isinstance(error, CloudError) else 'ota_transport_failed'
+                    session['transfer_error_type'] = type(error).__name__
+                    trace('transfer_error', code=session['transfer_error_code'], type=type(error).__name__)
+                finally:
+                    session['last_acknowledged_percentage'] = last_percentage
+                    private_write(trace_path, json.dumps({
+                        'component': record['component'], 'model': record['model'],
+                        'serial': record['serial'], 'start_hex': start.hex(),
+                        **trace.snapshot()}, indent=2).encode())
                 stage('verifying')
+                await progress('verifying', last_percentage)
                 try:
                     await self._verify(device, record)
-                except CloudError:
+                except CloudError as error:
+                    session['verification_error_code'] = str(error)
                     if isinstance(transfer_error, CloudError):
                         raise transfer_error
+                    if transfer_error is not None:
+                        raise CloudError('ota_transport_failed') from None
                     raise
                 manifest.update(installation_validated=True, installed_at=time.time())
                 private_write((Path(folder) / manifest['filename']).with_suffix('.json'),
